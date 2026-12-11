@@ -404,9 +404,18 @@ def test_load_gates_from_shards(tmp_path, monkeypatch):
     )
     rebuilt_inplace = load_gates(model, cache)
     np.testing.assert_array_equal(rebuilt_inplace[1], np.ones((4, 8), np.float32))
+    # Same size and mtime but different content still rebuilds.
+    import os
+
+    shard = model / "model-00001.safetensors"
+    st = shard.stat()
+    save_file({k: torch.full_like(v, 2) for k, v in weights.items()}, str(shard))
+    os.utime(shard, ns=(st.st_atime_ns, st.st_mtime_ns))
+    rebuilt_twos = load_gates(model, cache)
+    np.testing.assert_array_equal(rebuilt_twos[1], np.full((4, 8), 2.0, np.float32))
     # A corrupt cache rebuilds instead of failing.
     cache.write_bytes(b"not a safetensors file")
-    np.testing.assert_array_equal(load_gates(model, cache), rebuilt_inplace)
+    np.testing.assert_array_equal(load_gates(model, cache), rebuilt_twos)
     # A different model must not inherit the cached gates.
     other = tmp_path / "other"
     other.mkdir()
@@ -420,6 +429,9 @@ def test_load_gates_from_shards(tmp_path, monkeypatch):
     )
     rebuilt = load_gates(other, cache)
     np.testing.assert_array_equal(rebuilt[0], np.ones((4, 8), np.float32))
+    # With the model index gone, the cache still serves.
+    (other / "model.safetensors.index.json").unlink()
+    np.testing.assert_array_equal(load_gates(other, cache), rebuilt)
 
 
 def _fake_gates_model(tmp_path, weights, n_layers, text_extra=None, quantization=None):

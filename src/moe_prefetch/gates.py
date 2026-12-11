@@ -97,12 +97,24 @@ def _fingerprint(model_path: Path) -> str:
     if config_path.exists():
         digest.update(config_path.read_bytes())
     for shard in sorted(set(json.loads(index_bytes)["weight_map"].values())):
+        path = model_path / shard
         try:
-            st = (model_path / shard).stat()
+            st = path.stat()
             digest.update(f"{shard}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+            digest.update(_sample_bytes(path, st.st_size))
         except OSError:
             digest.update(f"{shard}:missing\n".encode())
     return digest.hexdigest()
+
+
+def _sample_bytes(path: Path, size: int) -> bytes:
+    block = 65536
+    with path.open("rb") as f:
+        head = f.read(block)
+        if size <= block:
+            return head
+        f.seek(size - block)
+        return head + f.read(block)
 
 
 def load_gates(model_path: Path = MODEL_PATH, cache: Path | None = CACHE_PATH) -> np.ndarray:
@@ -112,17 +124,23 @@ def load_gates(model_path: Path = MODEL_PATH, cache: Path | None = CACHE_PATH) -
         fingerprint = _fingerprint(model_path)
     except (OSError, ValueError, KeyError):
         fingerprint = None
-    if cache is not None and cache.exists() and fingerprint is not None:
+    if cache is not None and cache.exists():
+        meta: dict = {}
+        cached = None
         try:
             with safe_open(str(cache), framework="np") as f:
                 meta = f.metadata() or {}
+            cached = load_file(str(cache))["gates"]
+        except Exception:
+            cached = None
+        if cached is not None:
+            if fingerprint is None:
+                return cached
             if (
                 meta.get("model_path") == str(model_path.resolve())
                 and meta.get("fingerprint") == fingerprint
             ):
-                return load_file(str(cache))["gates"]
-        except Exception:
-            pass
+                return cached
     gates = read_gates(model_path)
     if cache is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
