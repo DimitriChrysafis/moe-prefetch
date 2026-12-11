@@ -67,16 +67,17 @@ def validate_opts(opt: list[tuple[str, Any]]) -> str | None:
                 validate_lookaheads(value)
             except (TypeError, ValueError) as error:
                 return f"invalid lookaheads: {error}"
-        if key == "k":
+        if key in ("k", "chunk"):
             import operator
 
+            floor = 0 if key == "k" else 1
             if isinstance(value, bool):
-                return "invalid k: expected nonnegative int"
+                return f"invalid {key}: expected int >= {floor}"
             try:
-                if operator.index(value) < 0:
-                    return "invalid k: expected nonnegative int"
+                if operator.index(value) < floor:
+                    return f"invalid {key}: expected int >= {floor}"
             except TypeError:
-                return "invalid k: expected nonnegative int"
+                return f"invalid {key}: expected int >= {floor}"
     return None
 
 

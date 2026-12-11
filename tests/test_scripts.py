@@ -35,6 +35,10 @@ def test_validate_opts():
     assert bench.validate_opts([("k", True)]) is not None
     assert bench.validate_opts([("lookaheads", [0])]) is not None
     assert bench.validate_opts([("lookaheads", [1, 1])]) is not None
+    assert bench.validate_opts([("chunk", 2)]) is None
+    assert bench.validate_opts([("chunk", 0)]) is not None
+    assert bench.validate_opts([("chunk", 1.5)]) is not None
+    assert bench.validate_opts([("chunk", True)]) is not None
     assert bench.validate_opts([("k", 8.0)]) is not None
     assert bench.validate_opts([("lookaheads", [1.5])]) is not None
     assert bench.validate_opts([("lookaheads", "12")]) is not None
