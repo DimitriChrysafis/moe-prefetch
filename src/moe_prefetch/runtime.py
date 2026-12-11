@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import operator
 from typing import Any
 
@@ -102,7 +103,7 @@ class _Handle:
     def reset(self) -> None:
         if getattr(self.predictor, "stateful", False):
             self.predictor.reset()
-        self._state["reset_done"] = True
+        self._state["phase"] = None
 
     def install(
         self,
@@ -133,7 +134,7 @@ class _Handle:
         want = tuple(lookaheads) if lookaheads else tuple(predictor.lookaheads)
         chunk = max(1, int(chunk))
         stateful = getattr(predictor, "stateful", False)
-        state: dict[str, Any] = {"reset_done": False}
+        state: dict[str, Any] = {"phase": None}
         self._state = state
 
         original_call = StreamedSparseMoeBlock.__call__
@@ -154,9 +155,14 @@ class _Handle:
         def call(block, x):
             if x.ndim < 2:
                 raise ValueError("expected at least 2D hidden states")
-            if stateful and block.layer_idx == 0 and not state.get("reset_done"):
-                predictor.reset()
-                state["reset_done"] = True
+            if stateful and block.layer_idx == 0:
+                if x.shape[1] > 1:
+                    if state.get("phase") != "prefill":
+                        with contextlib.suppress(Exception):
+                            predictor.reset()
+                    state["phase"] = "prefill"
+                else:
+                    state["phase"] = "decode"
             state["x"] = x
             try:
                 out = original_call(block, x)
@@ -182,13 +188,14 @@ class _Handle:
             try:
                 hidden = np.asarray(x.astype(mx.float32)).reshape(-1, x.shape[-1])
                 scores = predictor.scores(layer, hidden)
+                items = sorted(scores.items())
                 if stateful:
                     routes = state.pop("routes", None)
                     if routes is not None:
                         predictor.update(layer, routes)
             except Exception:
                 return
-            for target, score in sorted(scores.items()):
+            for target, score in items:
                 if target - layer not in want or not 0 <= target < store.num_layers:
                     continue
                 try:

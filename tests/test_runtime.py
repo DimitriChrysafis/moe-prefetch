@@ -227,7 +227,7 @@ def test_constant_scores_submit_nothing(checkpoint):
         model.close()
 
 
-def test_stateful_resets_once_per_enable(checkpoint):
+def test_stateful_resets_each_generation(checkpoint):
     model = fresh(checkpoint)
     try:
         class Counting(HeuristicPredictor):
@@ -240,15 +240,62 @@ def test_stateful_resets_once_per_enable(checkpoint):
         predictor = Counting((1,), layers=2, experts=4)
         assert predictor.resets == 1
         handle = runtime.enable_predictive_prefetch(model, predictor, k=2)
+        # run() ends with a prefill-shaped logits pass, which starts a new
+        # generation for reset purposes, so each run() resets twice.
         run(model)
-        assert predictor.resets == 2
+        assert predictor.resets == 3
+        assert predictor.freq.sum() > 0
+        run(model)
+        assert predictor.resets == 4
         assert predictor.freq.sum() > 0
         handle.reset()
-        assert predictor.resets == 3
+        assert predictor.resets == 5
         assert predictor.freq.sum() == 0
     finally:
         runtime.disable_predictive_prefetch(model)
         model.close()
+
+
+def test_bad_predictor_outputs_fail_open(checkpoint):
+    base = fresh(checkpoint)
+    try:
+        expected = run(base)
+    finally:
+        base.close()
+    for mode in ("none", "reset-boom"):
+        model = fresh(checkpoint)
+        try:
+            if mode == "none":
+
+                class NoneScores:
+                    stateful = False
+                    lookaheads = (1,)
+
+                    def scores(self, layer, hidden):
+                        return None
+
+                predictor = NoneScores()
+            else:
+
+                class ResetBoom(HeuristicPredictor):
+                    armed = False
+
+                    def reset(self):
+                        if self.armed:
+                            raise RuntimeError("reset boom")
+                        super().reset()
+
+                predictor = ResetBoom((1,), layers=2, experts=4)
+                predictor.armed = True
+            handle = runtime.enable_predictive_prefetch(model, predictor, k=2)
+            result = run(model)
+            assert result[0] == expected[0]
+            np.testing.assert_array_equal(result[1], expected[1])
+            if mode == "none":
+                assert handle.requested == 0
+        finally:
+            runtime.disable_predictive_prefetch(model)
+            model.close()
 
 
 def test_prefetch_predictions_consumes_block_state(checkpoint):
