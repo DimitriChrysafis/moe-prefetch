@@ -81,6 +81,12 @@ def evaluate(predictor, runs: list[Run], ks=(10, 16, 24, 32), lookaheads=(1, 2, 
     if not runs:
         raise ValueError("no traces to evaluate")
     layers = runs[0].routes.shape[1]
+    hidden_dim = runs[0].array("hidden").shape[2]
+    for run in runs[1:]:
+        if run.routes.shape[1] != layers or run.array("hidden").shape[2] != hidden_dim:
+            raise ValueError(
+                f"run {run.run_id} layers/hidden_dim differ from {runs[0].run_id}"
+            )
     lookaheads = tuple(d for d in lookaheads if d in predictor.lookaheads)
     if not lookaheads:
         raise ValueError("no lookaheads in common with predictor")
@@ -102,6 +108,8 @@ def evaluate(predictor, runs: list[Run], ks=(10, 16, 24, 32), lookaheads=(1, 2, 
 def latency(predictor, hidden_dim: int, layers: int, repeats: int = 20, seed: int = 0) -> dict:
     if not predictor.lookaheads:
         raise ValueError("predictor has no lookaheads")
+    if repeats < 1 or hidden_dim < 1 or layers < 1:
+        raise ValueError("repeats, hidden_dim and layers must be positive")
     rng = np.random.default_rng(seed)
     x = rng.standard_normal((1, hidden_dim)).astype(np.float32)
     active = range(max(1, layers - min(predictor.lookaheads)))

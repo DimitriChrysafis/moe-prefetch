@@ -54,6 +54,69 @@ def test_recall_hand_made():
     assert recall_at_k(scores, [[5, 4]], 99)[0] == 1.0
 
 
+def test_recall_rejects_bad_truth():
+    scores = np.array([[3.0, 2, 1], [1.0, 2, 3]])
+    with pytest.raises(ValueError, match="row counts"):
+        recall_at_k(scores, [[0]], 1)
+    with pytest.raises(ValueError, match="nonempty"):
+        recall_at_k(scores, np.empty((2, 0), dtype=int), 1)
+    with pytest.raises(ValueError, match="out of range"):
+        recall_at_k(scores, [[-1], [0]], 1)
+    with pytest.raises(ValueError, match="out of range"):
+        recall_at_k(scores, [[3], [0]], 1)
+    with pytest.raises(ValueError, match="2D"):
+        recall_at_k(np.zeros((2, 2, 3)), [[0], [1]], 1)
+
+
+def test_open_run_rejects_bad_phase_and_routes(traces, tmp_path):
+    import shutil
+
+    from moe_prefetch.predictors.data import list_runs as _list_runs
+
+    def mutated(name, fn):
+        root = tmp_path / name
+        root.mkdir()
+        dst = root / "bad"
+        shutil.copytree(traces / "run0", dst)
+        fn(dst)
+        return _list_runs(root)
+
+    def bad_phase(dst):
+        phase = np.load(dst / "phase.npy")
+        phase[0] = 2
+        np.save(dst / "phase.npy", phase)
+
+    def bad_route(dst):
+        routes = np.load(dst / "routes.npy")
+        routes[0, 0, 0] = -1
+        np.save(dst / "routes.npy", routes)
+
+    def high_route(dst):
+        routes = np.load(dst / "routes.npy")
+        routes[0, 0, 0] = EXPERTS
+        np.save(dst / "routes.npy", routes)
+
+    assert mutated("p", bad_phase) == []
+    assert mutated("r", bad_route) == []
+    assert mutated("h", high_route) == []
+
+
+def test_evaluate_rejects_heterogeneous_runs(tmp_path):
+    from moe_prefetch.predictors.synthetic import random_gates, write_trace
+
+    root = tmp_path / "traces"
+    write_trace(root, "a", random_gates(2, 8, 4, seed=0), n_prefill=3, n_decode=2, top_k=2)
+    write_trace(root, "b", random_gates(3, 8, 4, seed=0), n_prefill=3, n_decode=2, top_k=2)
+    runs = list_runs(root)
+    with pytest.raises(ValueError, match="b differs|a.*differ|differ"):
+        evaluate(HeuristicPredictor((1,), layers=2, experts=8), runs, ks=(2,))
+
+
+def test_latency_rejects_bad_repeats(gates):
+    with pytest.raises(ValueError, match="positive"):
+        latency(FutureGatePredictor(gates), DIM, LAYERS, repeats=0)
+
+
 def test_top_k_rejects_negative():
     from moe_prefetch.predictors.metrics import top_k
 

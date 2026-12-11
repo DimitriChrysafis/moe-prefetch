@@ -57,13 +57,25 @@ def open_run(path: Path) -> Run | None:
         shapes = {n: np.load(path / f"{n}.npy", mmap_mode="r").shape for n in ARRAYS}
     except (OSError, ValueError):
         return None
+    if not isinstance(meta, dict):
+        return None
     if any(len(s) == 0 for s in shapes.values()):
+        return None
+    if len(shapes["routes"]) != 3 or len(shapes["hidden"]) != 3 or len(shapes["phase"]) != 1:
         return None
     t = shapes["phase"][0]
     if t == 0 or any(s[0] != t for s in shapes.values()):
         return None
     if shapes["routes"] != shapes["weights"] or shapes["hidden"][:2] != shapes["routes"][:2]:
         return None
+    phase = np.load(path / "phase.npy", mmap_mode="r")
+    if not set(np.unique(phase).tolist()) <= {0, 1}:
+        return None
+    experts = meta.get("experts")
+    if isinstance(experts, int) and experts > 0:
+        routes = np.load(path / "routes.npy", mmap_mode="r")
+        if routes.size and (routes.min() < 0 or routes.max() >= experts):
+            return None
     return Run(path, meta)
 
 
