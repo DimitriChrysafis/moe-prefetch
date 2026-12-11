@@ -367,6 +367,10 @@ def test_fit_linear_distill_temperature(traces, gates):
     again = fit_linear(runs, gates, cfg)
     for t, s in pred.scores(0, np.ones(DIM)).items():
         np.testing.assert_allclose(s, again.scores(0, np.ones(DIM))[t])
+    warm = fit_linear(
+        runs, gates, Config(rank=0, epochs=1, batch=64, threads=1, distill=1.0, temperature=1.0)
+    )
+    assert not np.allclose(pred.bias, warm.bias, atol=1e-7)
 
 
 def test_load_gates_from_shards(tmp_path, monkeypatch):

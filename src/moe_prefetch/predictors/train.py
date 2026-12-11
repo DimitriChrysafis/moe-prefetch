@@ -1,5 +1,6 @@
 import hashlib
 import sys
+from collections import OrderedDict
 from dataclasses import dataclass
 
 import numpy as np
@@ -212,12 +213,17 @@ def fit_linear(runs: list[Run], gates: np.ndarray, cfg: Config, log=sys.stderr) 
     bias = np.zeros((layers, n_look, experts), np.float32)
     down = np.zeros((layers, n_look, dim, cfg.rank), np.float32) if cfg.rank else None
     up = np.zeros((layers, n_look, cfg.rank, experts), np.float32) if cfg.rank else None
-    teacher_hidden: dict[int, np.ndarray] = {}
+    teacher_cache: OrderedDict[int, torch.Tensor] = OrderedDict()
 
     def teacher_logits(target: int) -> torch.Tensor:
-        if target not in teacher_hidden:
-            teacher_hidden[target] = train.hidden(target, False)
-        return torch.from_numpy(teacher_hidden[target]) @ weight_t[target]
+        if target in teacher_cache:
+            teacher_cache.move_to_end(target)
+            return teacher_cache[target]
+        logits = torch.from_numpy(train.hidden(target, False)) @ weight_t[target]
+        teacher_cache[target] = logits
+        while len(teacher_cache) > 8:
+            teacher_cache.popitem(last=False)
+        return logits
 
     for layer in range(layers):
         heads = [(i, layer + d) for i, d in enumerate(cfg.lookaheads) if layer + d < layers]
