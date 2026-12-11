@@ -209,6 +209,32 @@ def write_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.nda
     return path
 
 
+def replace_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> Path:
+    path = Path(path)
+    staging = path.with_name(path.name + ".new")
+    if staging.exists():
+        shutil.rmtree(staging)
+    try:
+        write_trace(staging, meta, arrays)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if not path.exists():
+        staging.rename(path)
+        return path
+    backup = path.with_name(path.name + ".old")
+    if backup.exists():
+        shutil.rmtree(backup)
+    path.rename(backup)
+    try:
+        staging.rename(path)
+    except BaseException:
+        backup.rename(path)
+        raise
+    shutil.rmtree(backup)
+    return path
+
+
 def load_trace(path: str | Path, mmap: bool = True) -> dict[str, Any]:
     path = Path(path)
     meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))

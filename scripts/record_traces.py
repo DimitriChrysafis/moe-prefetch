@@ -61,7 +61,7 @@ def main(argv=None) -> int:
         prompts = [p for p in prompts if p.id in wanted]
         unknown = wanted - {p.id for p in prompts}
         if unknown:
-            log(f"unknown prompt ids: {sorted(unknown)}")
+            log(f"prompt ids not in the {args.split} split: {sorted(unknown)}")
             return 1
     budget = int(args.max_total_gb * 1e9)
 
@@ -87,11 +87,9 @@ def main(argv=None) -> int:
     try:
         for i, prompt in enumerate(prompts, 1):
             out = args.out / prompt.id
-            if out.exists():
-                if not args.overwrite:
-                    log(f"[{i}/{len(prompts)}] {prompt.id}: exists, skipping")
-                    continue
-                shutil.rmtree(out)
+            if out.exists() and not args.overwrite:
+                log(f"[{i}/{len(prompts)}] {prompt.id}: exists, skipping")
+                continue
             if free_gb(args.out) < args.min_free_gb:
                 log(f"free disk dropped below {args.min_free_gb:.0f} GB, stopping")
                 return 1
@@ -126,7 +124,7 @@ def main(argv=None) -> int:
                 decode_seconds=timing["done"] - timing["first_token"],
                 record_seconds=elapsed,
             )
-            trace.write_trace(out, meta, arrays)
+            trace.replace_trace(out, meta, arrays)
             done += 1
             prefill_tps = meta["n_prefill"] / meta["prefill_seconds"]
             decode_tps = (len(generated) - 1) / meta["decode_seconds"] if len(generated) > 1 else 0

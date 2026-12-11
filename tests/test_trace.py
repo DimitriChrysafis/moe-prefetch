@@ -248,6 +248,22 @@ def test_load_trace_rejects_tampered_meta(model, tmp_path):
         trace.load_trace(out)
 
 
+def test_replace_trace_swaps_and_preserves_on_failure(model, tmp_path):
+    _, arrays, info = trace.record(model, PROMPT, 2)
+    meta = trace.build_meta("swap", arrays, info, prompt_id="tiny", prompt_category="test")
+    out = trace.write_trace(tmp_path / "swap", meta, arrays)
+    meta2 = dict(meta, marker="v2")
+    trace.replace_trace(out, meta2, arrays)
+    loaded = trace.load_trace(out)
+    assert loaded["meta"]["marker"] == "v2"
+    assert not (tmp_path / "swap.new").exists() and not (tmp_path / "swap.old").exists()
+    bad = {k: v for k, v in arrays.items() if k != "tokens"}
+    with pytest.raises(ValueError, match="tokens"):
+        trace.replace_trace(out, meta2, bad)
+    assert trace.load_trace(out)["meta"]["marker"] == "v2"
+    assert not (tmp_path / "swap.new").exists()
+
+
 def test_nested_capture_rejected(model):
     with trace.capture(model), pytest.raises(RuntimeError), trace.capture(model):
         pass
