@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -286,6 +287,61 @@ def test_fit_linear_deterministic(traces, gates, tmp_path):
         np.testing.assert_array_equal(s, b.scores(0, np.ones(DIM))[t])
     a.save(tmp_path / "lin")
     assert load_predictor(tmp_path / "lin").rank == 2
+
+
+def test_split_val_always_leaves_train_and_val():
+    from moe_prefetch.predictors.data import Run
+    from moe_prefetch.predictors.train import split_val
+
+    def runs(n):
+        return [Run(Path(f"p{i}"), {"prompt_id": f"p{i}"}) for i in range(n)]
+
+    train, val = split_val(runs(30), 0.05)
+    assert train and val
+    train, val = split_val(runs(30), 0.9)
+    assert train and val
+    train, val = split_val(runs(2), 0.5)
+    assert len(train) == len(val) == 1
+    train, val = split_val(runs(1), 0.5)
+    assert len(train) == 1 and not val
+    train, val = split_val(runs(5), 0.0)
+    assert len(train) == 5 and not val
+
+
+def test_sample_rows_respects_global_budget(traces):
+    from moe_prefetch.predictors.train import sample_rows
+
+    runs = list_runs(traces)
+    rng = np.random.default_rng(0)
+    rows = sample_rows(runs, 10, rng)
+    assert sum(len(r) for r in rows) == 10
+    for run, row in zip(runs, rows, strict=True):
+        assert row.min(initial=0) >= 0 and row.max(initial=0) < run.tokens
+    rows = sample_rows(runs, 10_000, rng)
+    assert sum(len(r) for r in rows) == sum(r.tokens for r in runs)
+    rows = sample_rows(runs, 0, rng)
+    assert all(len(r) == 0 for r in rows)
+
+
+def test_fit_linear_guards_and_variants(traces, gates):
+    runs = split_runs(list_runs(traces))["train"]
+    bad = np.zeros((LAYERS, EXPERTS + 1, DIM), np.float32)
+    with pytest.raises(ValueError, match="experts"):
+        fit_linear(runs, bad, Config(epochs=1, batch=64))
+    pred = fit_linear(runs, gates, Config(epochs=1, batch=64, eval_k=9999, threads=1))
+    assert all(np.isfinite(s).all() for s in pred.scores(0, np.ones(DIM)).values())
+    pred = fit_linear(runs, gates, Config(loss="bce", val_fraction=0.0, epochs=1, batch=64))
+    assert all(np.isfinite(s).all() for s in pred.scores(0, np.ones(DIM)).values())
+
+
+def test_fit_linear_distill_temperature(traces, gates):
+    runs = split_runs(list_runs(traces))["train"]
+    cfg = Config(rank=0, epochs=1, batch=64, threads=1, distill=1.0, temperature=4.0)
+    pred = fit_linear(runs, gates, cfg)
+    assert all(np.isfinite(s).all() for s in pred.scores(0, np.ones(DIM)).values())
+    again = fit_linear(runs, gates, cfg)
+    for t, s in pred.scores(0, np.ones(DIM)).items():
+        np.testing.assert_allclose(s, again.scores(0, np.ones(DIM))[t])
 
 
 def test_load_gates_from_shards(tmp_path, monkeypatch):

@@ -63,18 +63,38 @@ class Config:
 
 def split_val(runs: list[Run], fraction: float) -> tuple[list[Run], list[Run]]:
     prompts = sorted({r.prompt_id for r in runs}, key=lambda p: hashlib.sha256(p.encode()).digest())
-    n_val = int(round(len(prompts) * fraction)) if len(prompts) > 2 else 0
+    n = len(prompts)
+    n_val = 0 if fraction <= 0 or n < 2 else min(max(1, int(round(n * fraction))), n - 1)
     val = set(prompts[:n_val])
     return [r for r in runs if r.prompt_id not in val], [r for r in runs if r.prompt_id in val]
 
 
 def sample_rows(runs: list[Run], max_tokens: int, rng: np.random.Generator) -> list[np.ndarray]:
     total = sum(r.tokens for r in runs)
-    keep = min(1.0, max_tokens / max(total, 1))
+    if total <= max_tokens:
+        quotas = [r.tokens for r in runs]
+    else:
+        ideal = [max_tokens * r.tokens / total for r in runs]
+        quotas = [min(r.tokens, int(x)) for r, x in zip(runs, ideal, strict=True)]
+        remainder = max_tokens - sum(quotas)
+        order = sorted(range(len(runs)), key=lambda i: ideal[i] - int(ideal[i]), reverse=True)
+        while remainder > 0:
+            progressed = False
+            for i in order:
+                if remainder == 0:
+                    break
+                if quotas[i] < runs[i].tokens:
+                    quotas[i] += 1
+                    remainder -= 1
+                    progressed = True
+            if not progressed:
+                break
     rows = []
-    for run in runs:
-        n = max(1, int(round(run.tokens * keep)))
-        rows.append(np.sort(rng.choice(run.tokens, size=min(n, run.tokens), replace=False)))
+    for run, n in zip(runs, quotas, strict=True):
+        if n <= 0:
+            rows.append(np.empty(0, dtype=np.int64))
+        else:
+            rows.append(np.sort(rng.choice(run.tokens, size=n, replace=False)))
     return rows
 
 
@@ -97,6 +117,7 @@ def _multi_hot(torch, routes, experts: int):
 
 
 def _recall(torch, logits, y, k: int) -> float:
+    k = min(k, logits.shape[-1])
     top = logits.topk(k, dim=-1).indices
     return float((y.gather(1, top).sum(-1) / y.sum(-1)).mean())
 
@@ -128,7 +149,8 @@ def _fit_head(torch, cfg: Config, x, base, y, soft, w, vx, vbase, vy, gen):
         else:
             per = -(yb * torch.log_softmax(logits, -1)).sum(-1) / yb.sum(-1)
         if sb is not None:
-            per = per - cfg.distill * (sb * torch.log_softmax(logits, -1)).sum(-1)
+            soft_ce = -(sb * torch.log_softmax(logits / cfg.temperature, -1)).sum(-1)
+            per = per + cfg.distill * cfg.temperature**2 * soft_ce
         return (per * wb).sum() / wb.sum()
 
     def snapshot():
@@ -168,8 +190,15 @@ def fit_linear(runs: list[Run], gates: np.ndarray, cfg: Config, log=sys.stderr) 
     rng = np.random.default_rng(cfg.seed)
     gen = torch.Generator().manual_seed(cfg.seed)
     layers, experts, dim = gates.shape
+    for run in runs:
+        for key, want in (("layers", layers), ("experts", experts), ("hidden_dim", dim)):
+            got = run.meta.get(key)
+            if got is not None and got != want:
+                raise ValueError(f"run {run.run_id} {key}={got} != gates {want}")
     n_look = len(cfg.lookaheads)
     train_runs, val_runs = split_val(runs, cfg.val_fraction)
+    if not train_runs:
+        raise ValueError("no training runs after split")
     train = Batch(train_runs, sample_rows(train_runs, cfg.max_tokens, rng))
     val = Batch(val_runs, sample_rows(val_runs, cfg.max_tokens // 4, rng)) if val_runs else None
     print(
