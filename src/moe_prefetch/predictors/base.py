@@ -30,9 +30,9 @@ def prepare(hidden: np.ndarray, norm: bool) -> np.ndarray:
 def save_artifact(path: Path, meta: dict, tensors: dict[str, np.ndarray]) -> Path:
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    (path / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     tensors = {k: np.ascontiguousarray(v) for k, v in tensors.items()}
     save_file(tensors, str(path / "weights.safetensors"))
+    (path / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     return path
 
 
@@ -43,4 +43,6 @@ def read_artifact(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
         raise FileNotFoundError(f"no predictor at {path}")
     meta = json.loads(meta_path.read_text())
     weights = path / "weights.safetensors"
-    return meta, load_file(str(weights)) if weights.exists() else {}
+    if not weights.exists():
+        raise FileNotFoundError(f"predictor weights missing at {path}")
+    return meta, load_file(str(weights))

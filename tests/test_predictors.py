@@ -231,6 +231,29 @@ def test_dequantize_roundtrip():
     np.testing.assert_allclose(out, direct, rtol=1e-6, atol=1e-6)
 
 
+def test_read_artifact_requires_weights(tmp_path):
+    from moe_prefetch.predictors.base import read_artifact
+
+    path = tmp_path / "broken"
+    path.mkdir()
+    (path / "meta.json").write_text(json.dumps({"kind": "future_gate"}))
+    with pytest.raises(FileNotFoundError, match="weights"):
+        read_artifact(path)
+
+
+def test_failed_save_leaves_no_meta(tmp_path, monkeypatch):
+    from moe_prefetch.predictors import base
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(base, "save_file", boom)
+    path = tmp_path / "x"
+    with pytest.raises(OSError):
+        base.save_artifact(path, {"kind": "heuristic"}, {"w": np.ones(2)})
+    assert not (path / "meta.json").exists()
+
+
 def test_list_runs_skips_partial_and_corrupt(traces):
     import shutil
 
