@@ -63,10 +63,19 @@ def read_gates(model_path: Path = MODEL_PATH) -> np.ndarray:
 
 
 def load_gates(model_path: Path = MODEL_PATH, cache: Path | None = CACHE_PATH) -> np.ndarray:
-    if cache is not None and Path(cache).exists():
-        return load_file(str(cache))["gates"]
+    model_path = Path(model_path)
+    cache = Path(cache) if cache is not None else None
+    if cache is not None and cache.exists():
+        with safe_open(str(cache), framework="np") as f:
+            meta = f.metadata() or {}
+        if meta.get("model_path") == str(model_path.resolve()):
+            return load_file(str(cache))["gates"]
     gates = read_gates(model_path)
     if cache is not None:
-        Path(cache).parent.mkdir(parents=True, exist_ok=True)
-        save_file({"gates": gates}, str(cache))
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        save_file(
+            {"gates": gates},
+            str(cache),
+            metadata={"model_path": str(model_path.resolve())},
+        )
     return gates

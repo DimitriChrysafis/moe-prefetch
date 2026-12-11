@@ -190,7 +190,45 @@ def test_load_gates_from_shards(tmp_path):
     expected = weights["language_model.model.layers.1.mlp.gate.weight"].float().numpy()
     np.testing.assert_array_equal(gates[1], expected)
     assert cache.exists()
-    np.testing.assert_array_equal(load_gates(tmp_path / "missing", cache), gates)
+    # Same model again serves from cache even if the shards are gone.
+    shards = list(model.glob("*.safetensors"))
+    for shard in shards:
+        shard.rename(shard.with_suffix(".bak"))
+    np.testing.assert_array_equal(load_gates(model, cache), gates)
+    # A different model must not inherit the cached gates.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "config.json").write_text(json.dumps({"text_config": {"num_hidden_layers": 2}}))
+    other_weights = {
+        f"language_model.model.layers.{i}.mlp.gate.weight": torch.ones(4, 8) for i in range(2)
+    }
+    save_file(other_weights, str(other / "model-00001.safetensors"))
+    (other / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(other_weights, "model-00001.safetensors")})
+    )
+    rebuilt = load_gates(other, cache)
+    np.testing.assert_array_equal(rebuilt[0], np.ones((4, 8), np.float32))
+
+
+def test_dequantize_roundtrip():
+    mx = pytest.importorskip("mlx.core")
+    from moe_prefetch.gates import _dequantize
+
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((8, 128)).astype(np.float32)
+    packed, scales, biases = mx.quantize(mx.array(x), group_size=64, bits=4)
+    out = _dequantize(
+        np.array(packed),
+        np.array(scales.astype(mx.float32)),
+        np.array(biases.astype(mx.float32)),
+        4,
+        64,
+    )
+    direct = np.asarray(
+        mx.dequantize(packed, scales, biases, group_size=64, bits=4).astype(mx.float32)
+    )
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(out, direct, rtol=1e-6, atol=1e-6)
 
 
 def test_list_runs_skips_partial_and_corrupt(traces):
