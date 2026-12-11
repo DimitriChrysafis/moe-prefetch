@@ -219,6 +219,35 @@ def test_write_and_load_roundtrip(model, tmp_path):
         trace.write_trace(out, meta, arrays)
 
 
+def test_write_trace_rejects_bad_arrays(model, tmp_path):
+    _, arrays, info = trace.record(model, PROMPT, 2)
+    meta = trace.build_meta("bad", arrays, info, prompt_id="tiny", prompt_category="test")
+    missing = {k: v for k, v in arrays.items() if k != "tokens"}
+    with pytest.raises(ValueError, match="tokens"):
+        trace.write_trace(tmp_path / "bad1", meta, missing)
+    wrong = dict(arrays)
+    wrong["hidden"] = arrays["hidden"][:, :1, :]
+    with pytest.raises(ValueError, match="hidden"):
+        trace.write_trace(tmp_path / "bad2", meta, wrong)
+    assert not (tmp_path / "bad1").exists()
+
+
+def test_load_trace_rejects_tampered_meta(model, tmp_path):
+    import json
+
+    _, arrays, info = trace.record(model, PROMPT, 2)
+    meta = trace.build_meta("tamper", arrays, info, prompt_id="tiny", prompt_category="test")
+    out = trace.write_trace(tmp_path / "tamper", meta, arrays)
+    bad_meta = dict(meta)
+    bad_meta["n_prefill"] = meta["n_prefill"] + 1
+    (out / "meta.json").write_text(json.dumps(bad_meta))
+    with pytest.raises(ValueError, match="token counts"):
+        trace.load_trace(out)
+    (out / "tokens.npy").unlink()
+    with pytest.raises(ValueError, match="tokens"):
+        trace.load_trace(out)
+
+
 def test_nested_capture_rejected(model):
     with trace.capture(model), pytest.raises(RuntimeError), trace.capture(model):
         pass

@@ -169,17 +169,41 @@ def build_meta(run_id: str, arrays: dict[str, np.ndarray], info: dict[str, Any],
     return meta
 
 
+def _validate_arrays(arrays: dict[str, np.ndarray], meta: dict[str, Any]) -> None:
+    missing = [name for name in ARRAYS if name not in arrays]
+    if missing:
+        raise ValueError(f"trace arrays missing: {missing}")
+    routes = np.asarray(arrays["routes"])
+    if routes.ndim != 3 or routes.shape[0] < 1:
+        raise ValueError(f"routes must be 3D with at least one token, got {routes.shape}")
+    tokens = routes.shape[0]
+    if np.shape(arrays["weights"]) != routes.shape:
+        raise ValueError("weights shape must match routes shape")
+    hidden = np.shape(arrays["hidden"])
+    if len(hidden) != 3 or hidden[:2] != routes.shape[:2]:
+        raise ValueError(f"hidden shape {hidden} does not match routes {routes.shape}")
+    if np.shape(arrays["phase"]) != (tokens,) or np.shape(arrays["tokens"]) != (tokens,):
+        raise ValueError("phase and tokens shapes must match the token count")
+    if not set(np.unique(np.asarray(arrays["phase"])).tolist()) <= {0, 1}:
+        raise ValueError("phase values must be 0 or 1")
+    counts = [meta.get("n_prefill"), meta.get("n_decode")]
+    if all(isinstance(c, int) and not isinstance(c, bool) for c in counts) and (
+        min(counts) < 0 or sum(counts) != tokens
+    ):
+        raise ValueError(f"meta token counts {counts} do not sum to {tokens}")
+
+
 def write_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> Path:
     path = Path(path)
     if path.exists():
         raise FileExistsError(f"trace already exists: {path}")
+    _validate_arrays(arrays, meta)
     tmp = path.with_name(path.name + ".partial")
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
     for name in ARRAYS:
-        if name in arrays:
-            np.save(tmp / f"{name}.npy", arrays[name])
+        np.save(tmp / f"{name}.npy", arrays[name])
     (tmp / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     tmp.rename(path)
     return path
@@ -193,8 +217,10 @@ def load_trace(path: str | Path, mmap: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {"meta": meta}
     for name in ARRAYS:
         file = path / f"{name}.npy"
-        if file.exists():
-            out[name] = np.load(file, mmap_mode="r" if mmap else None)
+        if not file.exists():
+            raise ValueError(f"trace array missing in {path}: {name}")
+        out[name] = np.load(file, mmap_mode="r" if mmap else None)
+    _validate_arrays(out, meta)
     return out
 
 
