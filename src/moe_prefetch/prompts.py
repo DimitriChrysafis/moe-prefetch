@@ -25,6 +25,9 @@ class Prompt:
         )
 
     def encode(self, tokenizer, max_tokens: int | None = None) -> list[int]:
+        # max_tokens keeps the last tokens, so long prompts lose their head.
+        if max_tokens is not None and max_tokens < 0:
+            raise ValueError("max_tokens must be nonnegative")
         ids = list(
             tokenizer.apply_chat_template(
                 list(self.messages),
@@ -35,7 +38,7 @@ class Prompt:
             )
         )
         if max_tokens is not None and len(ids) > max_tokens:
-            ids = ids[-max_tokens:]
+            ids = ids[len(ids) - max_tokens :]
         return ids
 
 
