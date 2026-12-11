@@ -171,6 +171,62 @@ def test_enable_rejects_sloppy_ints_and_lookaheads():
         runtime.enable_predictive_prefetch(object(), stub, lookaheads=(3,))
 
 
+def test_enable_rejects_mismatched_predictor(checkpoint):
+    model = fresh(checkpoint)
+    try:
+        wrong = FutureGatePredictor(np.zeros((3, 4, 3), np.float32), lookaheads=(1,))
+        with pytest.raises(ValueError, match="predictor layers"):
+            runtime.enable_predictive_prefetch(model, wrong, k=2)
+        assert "prefetch_predictions" not in model.expert_store.__dict__
+    finally:
+        model.close()
+
+
+def test_predictor_failure_fails_open(checkpoint):
+    base = fresh(checkpoint)
+    try:
+        expected = run(base)
+    finally:
+        base.close()
+    model = fresh(checkpoint)
+    try:
+        class Boom:
+            stateful = False
+            lookaheads = (1,)
+
+            def scores(self, layer, hidden):
+                raise RuntimeError("boom")
+
+        handle = runtime.enable_predictive_prefetch(model, Boom(), k=2)
+        result = run(model)
+        assert handle.calls > 0 and handle.requested == 0
+    finally:
+        runtime.disable_predictive_prefetch(model)
+        model.close()
+    assert result[0] == expected[0]
+    np.testing.assert_array_equal(result[1], expected[1])
+
+
+def test_constant_scores_submit_nothing(checkpoint):
+    model = fresh(checkpoint)
+    try:
+        class Flat:
+            stateful = False
+            lookaheads = (1,)
+
+            def scores(self, layer, hidden):
+                if layer + 1 < 2:
+                    return {layer + 1: np.ones((len(hidden), 4), np.float32)}
+                return {}
+
+        handle = runtime.enable_predictive_prefetch(model, Flat(), k=2)
+        run(model)
+        assert handle.calls > 0 and handle.requested == 0
+    finally:
+        runtime.disable_predictive_prefetch(model)
+        model.close()
+
+
 def test_top_experts_votes_across_tokens():
     scores = np.array([[0.0, 5.0, 4.0, 0.0], [0.0, 5.0, 0.0, 4.0], [3.0, 5.0, 0.0, 0.0]])
     assert runtime.top_experts(scores, 1) == [1]

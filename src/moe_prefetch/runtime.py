@@ -107,6 +107,21 @@ class _Handle:
     ) -> None:
         store = self.model.expert_store
         predictor = self.predictor
+        predictor_layers = getattr(predictor, "layers", None)
+        if predictor_layers is not None and predictor_layers != store.num_layers:
+            raise ValueError(
+                f"predictor layers {predictor_layers} != model layers {store.num_layers}"
+            )
+        predictor_experts = getattr(predictor, "experts", None)
+        store_experts = getattr(store, "num_experts", None)
+        if (
+            predictor_experts is not None
+            and store_experts is not None
+            and predictor_experts != store_experts
+        ):
+            raise ValueError(
+                f"predictor experts {predictor_experts} != model experts {store_experts}"
+            )
         want = tuple(lookaheads) if lookaheads else tuple(predictor.lookaheads)
         chunk = max(1, int(chunk))
         stateful = getattr(predictor, "stateful", False)
@@ -148,26 +163,37 @@ class _Handle:
             if x is None:
                 return
             self.calls += 1
-            hidden = np.asarray(x.astype(mx.float32)).reshape(-1, x.shape[-1])
-            scores = predictor.scores(layer, hidden)
-            if stateful:
-                routes = state.get("routes")
-                if routes is not None:
-                    predictor.update(layer, routes)
+            try:
+                hidden = np.asarray(x.astype(mx.float32)).reshape(-1, x.shape[-1])
+                scores = predictor.scores(layer, hidden)
+                if stateful:
+                    routes = state.get("routes")
+                    if routes is not None:
+                        predictor.update(layer, routes)
+            except Exception:
+                return
             for target, score in sorted(scores.items()):
                 if target - layer not in want or not 0 <= target < store.num_layers:
                     continue
-                picks = top_experts(score, k)
-                for start in range(0, len(picks), chunk):
-                    experts = [
-                        expert for expert in picks[start : start + chunk] if missing(target, expert)
-                    ]
-                    if not experts:
+                try:
+                    arr = np.asarray(score)
+                    if arr.size and np.all(arr == arr.flat[0]):
                         continue
-                    submitted = store.request_many(target, experts, prefetch=True)
-                    self.requested += len(submitted)
-                    if protect:
-                        self.pinned.update(submitted)
+                    picks = top_experts(arr, k)
+                    for start in range(0, len(picks), chunk):
+                        experts = [
+                            expert
+                            for expert in picks[start : start + chunk]
+                            if missing(target, expert)
+                        ]
+                        if not experts:
+                            continue
+                        submitted = store.request_many(target, experts, prefetch=True)
+                        self.requested += len(submitted)
+                        if protect:
+                            self.pinned.update(submitted)
+                except Exception:
+                    continue
 
         def put(key, value, nbytes=None, pin: bool = False, hot: bool = False) -> bool:
             return original_put(key, value, nbytes, pin or key in self.pinned, hot)
@@ -179,17 +205,11 @@ class _Handle:
 
         def prepare(layer: int, experts) -> None:
             store._ensure_open()
-            store._harvest_prefetches()
             layer = store._validate_key(layer, 0)[0]
+            store._harvest_prefetches()
             experts = list(dict.fromkeys(store._validate_key(layer, e)[1] for e in experts))
-            for start in range(0, len(experts), 32):
-                batch = [
-                    e
-                    for e in experts[start : start + 32]
-                    if store.cache.peek((layer, e)) is None and (layer, e) not in store._futures
-                ]
-                for expert in batch:
-                    store.request_many(layer, [expert])
+            for expert in experts:
+                store.request_many(layer, [expert])
 
         self._patch(StreamedSparseMoeBlock, "__call__", call)
         if stateful:
