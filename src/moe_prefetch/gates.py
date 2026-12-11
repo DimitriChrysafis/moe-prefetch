@@ -19,9 +19,15 @@ def _num_layers(model_path: Path) -> int:
 
 
 def _read(model_path: Path, weight_map: dict, name: str):
+    path = model_path / weight_map[name]
+    try:
+        with safe_open(str(path), framework="np") as f:
+            return f.get_tensor(name)
+    except Exception:
+        pass
     import torch
 
-    with safe_open(model_path / weight_map[name], framework="pt") as f:
+    with safe_open(str(path), framework="pt") as f:
         tensor = f.get_tensor(name)
     return (tensor.to(torch.float32) if tensor.is_floating_point() else tensor).numpy()
 
@@ -45,6 +51,9 @@ def read_gates(model_path: Path = MODEL_PATH) -> np.ndarray:
     weight_map = index["weight_map"]
     config = json.loads((model_path / "config.json").read_text())
     quant = config.get("quantization") or {}
+    text_config = config.get("text_config", config)
+    want_experts = text_config.get("num_experts")
+    want_hidden = text_config.get("hidden_size")
     gates = []
     for layer in range(_num_layers(model_path)):
         base = GATE_NAME.format(layer)
@@ -52,15 +61,31 @@ def read_gates(model_path: Path = MODEL_PATH) -> np.ndarray:
             raise KeyError(f"gate weight missing for layer {layer}")
         weight = _read(model_path, weight_map, f"{base}.weight")
         if f"{base}.scales" in weight_map:
+            if f"{base}.biases" not in weight_map:
+                raise ValueError(f"gate biases missing for layer {layer}")
             spec = quant.get(base.removeprefix("language_model."), quant.get(base, {}))
+            bits = spec.get("bits", quant.get("bits"))
+            group_size = spec.get("group_size", quant.get("group_size"))
+            if bits is None or group_size is None:
+                raise ValueError(f"quantization spec missing bits/group_size for layer {layer}")
             weight = _dequantize(
                 weight,
                 _read(model_path, weight_map, f"{base}.scales"),
                 _read(model_path, weight_map, f"{base}.biases"),
-                int(spec.get("bits", quant.get("bits", 4))),
-                int(spec.get("group_size", quant.get("group_size", 64))),
+                int(bits),
+                int(group_size),
             )
-        gates.append(weight.astype(np.float32))
+        weight = weight.astype(np.float32)
+        if gates and weight.shape != gates[0].shape:
+            raise ValueError(
+                f"gate shape mismatch at layer {layer}: {weight.shape} vs {gates[0].shape}"
+            )
+        if weight.ndim != 2 or (
+            (isinstance(want_experts, int) and weight.shape[0] != want_experts)
+            or (isinstance(want_hidden, int) and weight.shape[1] != want_hidden)
+        ):
+            raise ValueError(f"gate shape mismatch at layer {layer}: {weight.shape}")
+        gates.append(weight)
     return np.stack(gates)
 
 

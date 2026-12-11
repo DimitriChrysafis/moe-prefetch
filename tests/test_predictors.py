@@ -341,6 +341,82 @@ def test_load_gates_from_shards(tmp_path, monkeypatch):
     np.testing.assert_array_equal(rebuilt[0], np.ones((4, 8), np.float32))
 
 
+def _fake_gates_model(tmp_path, weights, n_layers, text_extra=None, quantization=None):
+    pytest.importorskip("torch")
+    from safetensors.torch import save_file
+
+    model = tmp_path / "model"
+    model.mkdir(exist_ok=True)
+    text_config = {"num_hidden_layers": n_layers, **(text_extra or {})}
+    config = {"text_config": text_config}
+    if quantization is not None:
+        config["quantization"] = quantization
+    (model / "config.json").write_text(json.dumps(config))
+    save_file(weights, str(model / "model-00001.safetensors"))
+    (model / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(weights, "model-00001.safetensors")})
+    )
+    return model
+
+
+def test_read_gates_rejects_ragged_shapes(tmp_path):
+    torch = pytest.importorskip("torch")
+    from moe_prefetch.gates import read_gates
+
+    weights = {
+        "language_model.model.layers.0.mlp.gate.weight": torch.randn(4, 8),
+        "language_model.model.layers.1.mlp.gate.weight": torch.randn(4, 16),
+    }
+    model = _fake_gates_model(tmp_path, weights, 2)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        read_gates(model)
+
+
+def test_read_gates_rejects_config_mismatch(tmp_path):
+    torch = pytest.importorskip("torch")
+    from moe_prefetch.gates import read_gates
+
+    weights = {
+        f"language_model.model.layers.{i}.mlp.gate.weight": torch.randn(4, 8) for i in range(2)
+    }
+    model = _fake_gates_model(tmp_path, weights, 2, text_extra={"num_experts": 99})
+    with pytest.raises(ValueError, match="shape mismatch"):
+        read_gates(model)
+
+
+def test_read_gates_rejects_missing_biases_and_spec(tmp_path):
+    torch = pytest.importorskip("torch")
+    from moe_prefetch.gates import read_gates
+
+    base = "language_model.model.layers.0.mlp.gate"
+    weights = {
+        f"{base}.weight": torch.zeros(2, 2, dtype=torch.int32),
+        f"{base}.scales": torch.ones(1, 1),
+    }
+    model = _fake_gates_model(tmp_path, weights, 1, quantization={"bits": 4, "group_size": 64})
+    with pytest.raises(ValueError, match="biases"):
+        read_gates(model)
+    weights[f"{base}.biases"] = torch.zeros(1, 1)
+    model = _fake_gates_model(tmp_path, weights, 1, quantization={})
+    with pytest.raises(ValueError, match="spec"):
+        read_gates(model)
+
+
+def test_read_gates_float16_numpy_path(tmp_path):
+    torch = pytest.importorskip("torch")
+    from moe_prefetch.gates import read_gates
+
+    weights = {
+        f"language_model.model.layers.{i}.mlp.gate.weight": torch.randn(4, 8).to(torch.float16)
+        for i in range(2)
+    }
+    model = _fake_gates_model(tmp_path, weights, 2)
+    gates = read_gates(model)
+    np.testing.assert_array_equal(
+        gates[1], weights["language_model.model.layers.1.mlp.gate.weight"].float().numpy()
+    )
+
+
 def test_dequantize_roundtrip():
     mx = pytest.importorskip("mlx.core")
     from moe_prefetch.gates import _dequantize
