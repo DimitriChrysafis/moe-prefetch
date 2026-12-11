@@ -191,3 +191,16 @@ def test_load_gates_from_shards(tmp_path):
     np.testing.assert_array_equal(gates[1], expected)
     assert cache.exists()
     np.testing.assert_array_equal(load_gates(tmp_path / "missing", cache), gates)
+
+
+def test_list_runs_skips_partial_and_corrupt(traces):
+    import shutil
+
+    shutil.copytree(traces / "run0", traces / "run0.partial")
+    corrupt = traces / "corrupt"
+    corrupt.mkdir()
+    (corrupt / "meta.json").write_text(json.dumps({"run_id": "corrupt"}))
+    for name in ("routes", "weights", "hidden", "phase"):
+        np.save(corrupt / f"{name}.npy", np.array(3))
+    runs = list_runs(traces)
+    assert [r.run_id for r in runs] == [f"run{i}" for i in range(8)]

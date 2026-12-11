@@ -53,6 +53,8 @@ def open_run(path: Path) -> Run | None:
         shapes = {n: np.load(path / f"{n}.npy", mmap_mode="r").shape for n in ARRAYS}
     except (OSError, ValueError):
         return None
+    if any(len(s) == 0 for s in shapes.values()):
+        return None
     t = shapes["phase"][0]
     if t == 0 or any(s[0] != t for s in shapes.values()):
         return None
@@ -65,7 +67,11 @@ def list_runs(root: Path) -> list[Run]:
     root = Path(root)
     if not root.is_dir():
         return []
-    runs = (open_run(p) for p in sorted(root.iterdir()) if p.is_dir())
+    runs = (
+        open_run(p)
+        for p in sorted(root.iterdir())
+        if p.is_dir() and not p.name.endswith(".partial")
+    )
     return [r for r in runs if r is not None]
 
 
