@@ -89,12 +89,18 @@ class _Handle:
         self.calls = 0
         self.requested = 0
         self.pinned: set[tuple[int, int]] = set()
-        self._restore: list[tuple[Any, str, Any, bool]] = []
+        self._restore: list[tuple[Any, str, Any, bool, Any]] = []
+        self._state: dict[str, Any] = {}
 
     def _patch(self, obj, name: str, value) -> None:
         had = name in getattr(obj, "__dict__", {})
-        self._restore.append((obj, name, getattr(obj, name), had))
+        self._restore.append((obj, name, getattr(obj, name), had, value))
         setattr(obj, name, value)
+
+    def reset(self) -> None:
+        if getattr(self.predictor, "stateful", False):
+            self.predictor.reset()
+        self._state["reset_done"] = True
 
     def install(
         self,
@@ -125,7 +131,8 @@ class _Handle:
         want = tuple(lookaheads) if lookaheads else tuple(predictor.lookaheads)
         chunk = max(1, int(chunk))
         stateful = getattr(predictor, "stateful", False)
-        state: dict[str, Any] = {}
+        state: dict[str, Any] = {"reset_done": False}
+        self._state = state
 
         original_call = StreamedSparseMoeBlock.__call__
         original_predictions = store.prefetch_predictions
@@ -143,14 +150,21 @@ class _Handle:
                 store.cache.unpin(key)
 
         def call(block, x):
-            if stateful and block.layer_idx == 0 and x.shape[1] > 1:
+            if x.ndim < 2:
+                raise ValueError("expected at least 2D hidden states")
+            if stateful and block.layer_idx == 0 and not state.get("reset_done"):
                 predictor.reset()
+                state["reset_done"] = True
             state["x"] = x
             try:
-                return original_call(block, x)
-            finally:
-                for key in [key for key in self.pinned if key[0] == block.layer_idx]:
+                out = original_call(block, x)
+            except BaseException:
+                for key in list(self.pinned):
                     release(key)
+                raise
+            for key in [key for key in self.pinned if key[0] == block.layer_idx]:
+                release(key)
+            return out
 
         def record_route(layer: int, experts) -> None:
             state["routes"] = np.asarray(list(experts), dtype=np.int64).reshape(-1)
@@ -159,7 +173,7 @@ class _Handle:
         def prefetch_predictions(layer: int, selected) -> None:
             if heuristic:
                 original_predictions(layer, selected)
-            x = state.get("x")
+            x = state.pop("x", None)
             if x is None:
                 return
             self.calls += 1
@@ -167,7 +181,7 @@ class _Handle:
                 hidden = np.asarray(x.astype(mx.float32)).reshape(-1, x.shape[-1])
                 scores = predictor.scores(layer, hidden)
                 if stateful:
-                    routes = state.get("routes")
+                    routes = state.pop("routes", None)
                     if routes is not None:
                         predictor.update(layer, routes)
             except Exception:
@@ -222,12 +236,15 @@ class _Handle:
             self._patch(store, "prepare", prepare)
 
     def disable(self) -> None:
-        for obj, name, value, had in reversed(self._restore):
+        for obj, name, value, had, wrapper in reversed(self._restore):
+            if getattr(obj, name, None) is not wrapper:
+                continue
             if had:
                 setattr(obj, name, value)
             else:
                 delattr(obj, name)
         self._restore.clear()
+        self._state = {}
         cache = self.model.expert_store.cache
         for key in self.pinned:
             cache.unpin(key)

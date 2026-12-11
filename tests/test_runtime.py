@@ -227,6 +227,67 @@ def test_constant_scores_submit_nothing(checkpoint):
         model.close()
 
 
+def test_stateful_resets_once_per_enable(checkpoint):
+    model = fresh(checkpoint)
+    try:
+        class Counting(HeuristicPredictor):
+            resets = 0
+
+            def reset(self):
+                self.resets += 1
+                super().reset()
+
+        predictor = Counting((1,), layers=2, experts=4)
+        assert predictor.resets == 1
+        handle = runtime.enable_predictive_prefetch(model, predictor, k=2)
+        run(model)
+        assert predictor.resets == 2
+        assert predictor.freq.sum() > 0
+        handle.reset()
+        assert predictor.resets == 3
+        assert predictor.freq.sum() == 0
+    finally:
+        runtime.disable_predictive_prefetch(model)
+        model.close()
+
+
+def test_prefetch_predictions_consumes_block_state(checkpoint):
+    model = fresh(checkpoint)
+    try:
+        handle = runtime.enable_predictive_prefetch(
+            model, FutureGatePredictor(gates_of(model), lookaheads=(1,)), k=2
+        )
+        run(model)
+        calls = handle.calls
+        model.expert_store.prefetch_predictions(0, [0])
+        assert handle.calls == calls
+    finally:
+        runtime.disable_predictive_prefetch(model)
+        model.close()
+
+
+def test_block_exception_releases_all_pins(checkpoint):
+    model = fresh(checkpoint)
+    try:
+        handle = runtime.enable_predictive_prefetch(
+            model,
+            FutureGatePredictor(gates_of(model), lookaheads=(1,)),
+            k=2,
+            protect=True,
+        )
+        run(model)
+        handle.pinned.add((0, 0))
+        model.expert_store.cache.put((0, 0), 1, 4, pin=True)
+        block = model.layers[0].mlp
+        assert isinstance(block, StreamedSparseMoeBlock)
+        with pytest.raises((ValueError, TypeError, RuntimeError)):
+            block(mx.ones((1, 1, 7)))
+        assert (0, 0) not in handle.pinned
+    finally:
+        runtime.disable_predictive_prefetch(model)
+        model.close()
+
+
 def test_top_experts_votes_across_tokens():
     scores = np.array([[0.0, 5.0, 4.0, 0.0], [0.0, 5.0, 0.0, 4.0], [3.0, 5.0, 0.0, 0.0]])
     assert runtime.top_experts(scores, 1) == [1]
