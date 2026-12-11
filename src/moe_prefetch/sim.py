@@ -63,8 +63,12 @@ class Trace:
         meta = json.loads((path / "meta.json").read_text())
         if meta.get("format") != 1:
             raise ValueError(f"unsupported trace format in {path}")
-        routes = np.load(path / "routes.npy", mmap_mode="r").astype(np.int16)
-        phase = np.load(path / "phase.npy").astype(np.uint8)
+        routes_mm = np.load(path / "routes.npy", mmap_mode="r")
+        routes = routes_mm if routes_mm.dtype == np.int16 else routes_mm.astype(np.int16)
+        phase_mm = np.load(path / "phase.npy", mmap_mode="r")
+        phase = phase_mm if phase_mm.dtype == np.uint8 else phase_mm.astype(np.uint8)
+        if routes.ndim != 3 or phase.ndim != 1:
+            raise ValueError(f"bad trace shapes in {path}: {routes.shape}, {phase.shape}")
         if len(phase) != len(routes):
             raise ValueError(f"routes and phase length differ in {path}")
         return cls(meta.get("run_id", path.name), meta, routes, phase, path)
@@ -414,8 +418,10 @@ class SimStore:
         )
         self.io = IOQueue(self.timing)
         slots = budget // self.expert_bytes
-        count = self.config.prefetch_count if self.config.uses_heuristic else 0
-        default = min(slots, max(self.timing.workers * 2, count * self.layers))
+        # Mirrors ExpertStore construction in the engine.
+        default = min(
+            slots, max(self.timing.workers * 2, self.config.prefetch_count * self.layers)
+        )
         self.max_speculative = self.config.max_speculative or default
         self.futures: dict[tuple[int, int], tuple[float, bool]] = {}
         self.pending: set[tuple[int, int]] = set()

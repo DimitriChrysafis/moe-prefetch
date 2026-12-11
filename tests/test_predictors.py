@@ -71,6 +71,7 @@ def test_trace_listing_and_split(traces):
     assert not {r.prompt_id for r in split["train"]} & {r.prompt_id for r in split["eval"]}
     assert runs[0].routes.shape == (30, LAYERS, TOP_K)
     assert runs[0].hidden(2).shape == (30, DIM)
+    assert runs[0].hidden_mm is runs[0].hidden_mm
 
 
 @pytest.mark.parametrize("kind", ["heuristic", "future_gate", "linear"])

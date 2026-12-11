@@ -226,6 +226,19 @@ def test_ranks_oracle_predicts_future(traces):
                     assert actual <= picks
 
 
+def test_store_cap_matches_engine_formula():
+    for policy in ("predictor", "heuristic", "oracle"):
+        config = SimConfig(policy=policy, cache_gib=8.0, prefetch_count=2)
+        store = SimStore(48, 512, EXPERT_BYTES, config, Timing(workers=6))
+        assert store.max_speculative == max(6 * 2, 2 * 48)
+
+
+def test_trace_load_keeps_routes_mapped(traces):
+    trace = load_traces(traces)[0]
+    assert isinstance(trace.routes, np.memmap)
+    assert trace.routes.base is not None
+
+
 def test_trace_steps_split_phase(traces):
     trace = load_traces(traces)[0]
     steps = trace.steps()

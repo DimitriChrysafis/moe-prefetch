@@ -33,12 +33,16 @@ class Run:
     def phase(self) -> np.ndarray:
         return np.asarray(self.array("phase"))
 
+    @cached_property
+    def hidden_mm(self) -> np.ndarray:
+        return self.array("hidden")
+
     @property
     def tokens(self) -> int:
         return len(self.phase)
 
     def hidden(self, layer: int, rows: np.ndarray | None = None) -> np.ndarray:
-        h = self.array("hidden")
+        h = self.hidden_mm
         h = h[:, layer] if rows is None else h[rows, layer]
         return np.asarray(h, dtype=np.float32)
 
