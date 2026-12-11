@@ -212,6 +212,13 @@ def fit_linear(runs: list[Run], gates: np.ndarray, cfg: Config, log=sys.stderr) 
     bias = np.zeros((layers, n_look, experts), np.float32)
     down = np.zeros((layers, n_look, dim, cfg.rank), np.float32) if cfg.rank else None
     up = np.zeros((layers, n_look, cfg.rank, experts), np.float32) if cfg.rank else None
+    teacher_hidden: dict[int, np.ndarray] = {}
+
+    def teacher_logits(target: int) -> torch.Tensor:
+        if target not in teacher_hidden:
+            teacher_hidden[target] = train.hidden(target, False)
+        return torch.from_numpy(teacher_hidden[target]) @ weight_t[target]
+
     for layer in range(layers):
         heads = [(i, layer + d) for i, d in enumerate(cfg.lookaheads) if layer + d < layers]
         if not heads:
@@ -226,8 +233,7 @@ def fit_linear(runs: list[Run], gates: np.ndarray, cfg: Config, log=sys.stderr) 
             vbase = vx @ weight_t[target] if val else None
             soft = None
             if cfg.distill:
-                teacher = torch.from_numpy(train.hidden(target, False)) @ weight_t[target]
-                soft = torch.softmax(teacher / cfg.temperature, -1)
+                soft = torch.softmax(teacher_logits(target) / cfg.temperature, -1)
             params, initial, best = _fit_head(torch, cfg, x, base, y, soft, w, vx, vbase, vy, gen)
             scale[layer, i], bias[layer, i] = params[0], params[1]
             if cfg.rank:
