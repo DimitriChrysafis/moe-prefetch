@@ -193,10 +193,35 @@ def _validate_arrays(arrays: dict[str, np.ndarray], meta: dict[str, Any]) -> Non
     if not set(np.unique(np.asarray(arrays["phase"])).tolist()) <= {0, 1}:
         raise ValueError("phase values must be 0 or 1")
     counts = [meta.get("n_prefill"), meta.get("n_decode")]
-    if all(isinstance(c, int) and not isinstance(c, bool) for c in counts) and (
-        min(counts) < 0 or sum(counts) != tokens
+    if all(isinstance(c, int) and not isinstance(c, bool) for c in counts):
+        if min(counts) < 0 or sum(counts) != tokens:
+            raise ValueError(f"meta token counts {counts} do not sum to {tokens}")
+        phase = np.asarray(arrays["phase"])
+        actual = [int((phase == code).sum()) for code in (PREFILL, DECODE)]
+        if actual != counts:
+            raise ValueError(f"meta token counts {counts} do not match phase array {actual}")
+    experts = meta.get("experts")
+    if (
+        isinstance(experts, int)
+        and not isinstance(experts, bool)
+        and routes.size
+        and (routes.min() < 0 or routes.max() >= experts)
     ):
-        raise ValueError(f"meta token counts {counts} do not sum to {tokens}")
+        raise ValueError(f"routes out of range for {experts} experts")
+    layers = meta.get("layers")
+    if (
+        isinstance(layers, int)
+        and not isinstance(layers, bool)
+        and (routes.shape[1] != layers or hidden[1] != layers)
+    ):
+        raise ValueError(f"array layers do not match meta layers {layers}")
+    hidden_dim = meta.get("hidden_dim")
+    if (
+        isinstance(hidden_dim, int)
+        and not isinstance(hidden_dim, bool)
+        and hidden[2] != hidden_dim
+    ):
+        raise ValueError(f"hidden dim {hidden[2]} does not match meta {hidden_dim}")
 
 
 def write_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> Path:
@@ -215,8 +240,21 @@ def write_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.nda
     return path
 
 
+STAGING_SUFFIXES = (".partial", ".new", ".old")
+
+
+def is_staging(name: str) -> bool:
+    return name.endswith(STAGING_SUFFIXES)
+
+
 def replace_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> Path:
     path = Path(path)
+    backup = path.with_name(path.name + ".old")
+    if backup.exists():
+        if path.exists():
+            shutil.rmtree(backup)
+        else:
+            backup.rename(path)
     staging = path.with_name(path.name + ".new")
     if staging.exists():
         shutil.rmtree(staging)
@@ -228,7 +266,6 @@ def replace_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.n
     if not path.exists():
         staging.rename(path)
         return path
-    backup = path.with_name(path.name + ".old")
     if backup.exists():
         shutil.rmtree(backup)
     path.rename(backup)
@@ -258,10 +295,17 @@ def load_trace(path: str | Path, mmap: bool = True) -> dict[str, Any]:
 
 def list_traces(root: str | Path) -> list[Path]:
     root = Path(root)
-    return sorted(
-        p.parent for p in root.glob("*/meta.json") if not p.parent.name.endswith(".partial")
-    )
+    return sorted(p.parent for p in root.glob("*/meta.json") if not is_staging(p.parent.name))
 
 
 def trace_bytes(root: str | Path) -> int:
-    return sum(f.stat().st_size for f in Path(root).rglob("*") if f.is_file())
+    root = Path(root)
+    total = 0
+    for entry in root.iterdir() if root.is_dir() else []:
+        if entry.is_dir() and is_staging(entry.name):
+            continue
+        if entry.is_file():
+            total += entry.stat().st_size
+        elif entry.is_dir():
+            total += sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
+    return total

@@ -68,14 +68,31 @@ def open_run(path: Path) -> Run | None:
         return None
     if shapes["routes"] != shapes["weights"] or shapes["hidden"][:2] != shapes["routes"][:2]:
         return None
-    phase = np.load(path / "phase.npy", mmap_mode="r")
-    if not set(np.unique(phase).tolist()) <= {0, 1}:
-        return None
-    experts = meta.get("experts")
-    if isinstance(experts, int) and experts > 0:
-        routes = np.load(path / "routes.npy", mmap_mode="r")
-        if routes.size and (routes.min() < 0 or routes.max() >= experts):
+    try:
+        phase = np.load(path / "phase.npy", mmap_mode="r")
+        if not set(np.unique(phase).tolist()) <= {0, 1}:
             return None
+        layers = meta.get("layers")
+        if (
+            isinstance(layers, int)
+            and not isinstance(layers, bool)
+            and (shapes["routes"][1] != layers or shapes["hidden"][1] != layers)
+        ):
+            return None
+        hidden_dim = meta.get("hidden_dim")
+        if (
+            isinstance(hidden_dim, int)
+            and not isinstance(hidden_dim, bool)
+            and shapes["hidden"][2] != hidden_dim
+        ):
+            return None
+        experts = meta.get("experts")
+        if isinstance(experts, int) and experts > 0:
+            routes = np.load(path / "routes.npy", mmap_mode="r")
+            if routes.size and (routes.min() < 0 or routes.max() >= experts):
+                return None
+    except (OSError, ValueError):
+        return None
     return Run(path, meta)
 
 
@@ -83,10 +100,10 @@ def list_runs(root: Path) -> list[Run]:
     root = Path(root)
     if not root.is_dir():
         return []
+    from moe_prefetch.trace import is_staging
+
     runs = (
-        open_run(p)
-        for p in sorted(root.iterdir())
-        if p.is_dir() and not p.name.endswith(".partial")
+        open_run(p) for p in sorted(root.iterdir()) if p.is_dir() and not is_staging(p.name)
     )
     return [r for r in runs if r is not None]
 

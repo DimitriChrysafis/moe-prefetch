@@ -264,6 +264,39 @@ def test_replace_trace_swaps_and_preserves_on_failure(model, tmp_path):
     assert not (tmp_path / "swap.new").exists()
 
 
+def test_write_trace_rejects_bad_semantics(model, tmp_path):
+    _, arrays, info = trace.record(model, PROMPT, 2)
+    meta = trace.build_meta("sem", arrays, info, prompt_id="tiny", prompt_category="test")
+    if meta["n_prefill"] != meta["n_decode"]:
+        swapped = dict(meta, n_prefill=meta["n_decode"], n_decode=meta["n_prefill"])
+        with pytest.raises(ValueError, match="do not match phase"):
+            trace.write_trace(tmp_path / "swapped", swapped, arrays)
+    bad = dict(arrays)
+    routes = np.array(arrays["routes"])
+    routes.flat[0] = 999
+    bad["routes"] = routes
+    with pytest.raises(ValueError, match="out of range"):
+        trace.write_trace(tmp_path / "routes", meta, bad)
+
+
+def test_staging_dirs_hidden_and_recovered(model, tmp_path):
+    _, arrays, info = trace.record(model, PROMPT, 2)
+    meta = trace.build_meta("stage", arrays, info, prompt_id="tiny", prompt_category="test")
+    out = trace.write_trace(tmp_path / "stage", meta, arrays)
+    staging = tmp_path / "stage.new"
+    staging.mkdir()
+    (staging / "meta.json").write_text("{}")
+    (staging / "junk.bin").write_bytes(b"x" * 100)
+    assert trace.list_traces(tmp_path) == [out]
+    before = trace.trace_bytes(tmp_path)
+    (staging / "junk.bin").write_bytes(b"x" * 1000)
+    assert trace.trace_bytes(tmp_path) == before
+    out.rename(tmp_path / "stage.old")
+    trace.replace_trace(out, dict(meta, marker="v2"), arrays)
+    assert trace.load_trace(out)["meta"]["marker"] == "v2"
+    assert not (tmp_path / "stage.old").exists()
+
+
 def test_nested_capture_rejected(model):
     with trace.capture(model), pytest.raises(RuntimeError), trace.capture(model):
         pass
