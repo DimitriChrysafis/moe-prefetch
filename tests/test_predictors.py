@@ -85,6 +85,13 @@ def test_tally_matches_recall_at_k():
         np.testing.assert_allclose(tally.sums[("prefill", 1)][i, 2], r[phase == 0].sum())
         np.testing.assert_allclose(tally.sums[("decode", 1)][i, 2], r[phase == 1].sum())
     assert tally.counts[("prefill", 1)][2] == 4
+    tied = rng.integers(0, 3, size=(9, EXPERTS)).astype(np.float32)
+    tally = Tally((1,), ks, layers=3)
+    tally.add(1, 2, tied, truth, phase)
+    for i, k in enumerate(ks):
+        r = recall_at_k(tied, truth, k)
+        np.testing.assert_allclose(tally.sums[("prefill", 1)][i, 2], r[phase == 0].sum())
+        np.testing.assert_allclose(tally.sums[("decode", 1)][i, 2], r[phase == 1].sum())
 
 
 def test_open_run_rejects_bad_phase_and_routes(traces, tmp_path):

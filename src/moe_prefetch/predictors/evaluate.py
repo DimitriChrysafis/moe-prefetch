@@ -3,6 +3,7 @@ import time
 import numpy as np
 
 from .data import Run
+from .metrics import recall_at_k
 
 PHASES = ("prefill", "decode")
 
@@ -15,26 +16,8 @@ class Tally:
         self.counts = {(p, d): np.zeros(layers) for p in PHASES for d in keys}
 
     def add(self, key, target: int, scores: np.ndarray, truth: np.ndarray, phase: np.ndarray):
-        if np.ndim(scores) > 2 or np.ndim(truth) > 2:
-            raise ValueError("scores and truth must be at most 2D")
-        scores = np.atleast_2d(np.asarray(scores))
-        truth = np.atleast_2d(np.asarray(truth, dtype=np.int64))
-        n, experts = scores.shape
-        if truth.shape[0] != n:
-            raise ValueError("scores and truth row counts differ")
-        if truth.shape[1] == 0:
-            raise ValueError("truth rows must be nonempty")
-        if truth.min() < 0 or truth.max() >= experts:
-            raise ValueError("truth expert out of range")
-        rows = np.arange(n)[:, None]
-        mask = np.zeros((n, experts), dtype=bool)
-        mask[rows, truth] = True
-        denom = mask.sum(-1)
-        order = np.argsort(-scores, axis=1, kind="stable")
-        hits = np.cumsum(mask[rows, order], axis=1)
         for i, k in enumerate(self.ks):
-            take = min(max(int(k), 0), experts)
-            r = hits[:, take - 1] / denom if take else np.zeros(n)
+            r = recall_at_k(scores, truth, k)
             for code, name in enumerate(PHASES):
                 sel = phase == code
                 if sel.any():
