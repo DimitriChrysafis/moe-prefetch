@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import heapq
 import json
+import math
+import operator
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -113,36 +115,48 @@ def rank_experts(scores: np.ndarray, k: int) -> np.ndarray:
     return top[np.argsort(-row[top], kind="stable")]
 
 
+def _strict_int(value, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise ValueError(f"{name} must be an integer") from None
+
+
 class Ranks:
     def __init__(self, kmax: int, steps: int, layers: int) -> None:
+        kmax = _strict_int(kmax, "kmax")
+        steps = _strict_int(steps, "steps")
+        layers = _strict_int(layers, "layers")
+        if kmax < 1:
+            raise ValueError("kmax must be positive")
+        if steps < 0:
+            raise ValueError("steps must be nonnegative")
+        if layers < 1:
+            raise ValueError("layers must be positive")
         self.kmax = kmax
         self.table: list[list[dict[int, np.ndarray]]] = [
             [{} for _ in range(layers)] for _ in range(steps)
         ]
 
     def get(self, step: int, layer: int) -> dict[int, np.ndarray]:
+        if not 0 <= step < len(self.table):
+            raise IndexError(f"step out of range: {step}")
+        if not 0 <= layer < len(self.table[step]):
+            raise IndexError(f"layer out of range: {layer}")
         return self.table[step][layer]
 
     @classmethod
     def from_predictor(cls, trace: Trace, predictor: Predictor, kmax: int = 32) -> Ranks:
         steps = trace.steps()
         out = cls(kmax, len(steps), trace.layers)
-        stateful = hasattr(predictor, "update")
-        if stateful and hasattr(predictor, "reset"):
-            predictor.reset()
+        stateful = bool(getattr(predictor, "stateful", hasattr(predictor, "update")))
+        if stateful and not hasattr(predictor, "reset"):
+            raise ValueError("stateful predictor must implement reset()")
         routes = np.asarray(trace.routes)
-        for layer in range(trace.layers):
-            if stateful:
-                break
-            hidden = np.asarray(trace.hidden[:, layer], dtype=np.float32)
-            scores = predictor.scores(layer, hidden)
-            for i, step in enumerate(steps):
-                out.table[i][layer] = {
-                    t: rank_experts(s[step], kmax).astype(np.int16)
-                    for t, s in scores.items()
-                    if layer < t < trace.layers
-                }
         if stateful:
+            predictor.reset()
             for i, step in enumerate(steps):
                 for layer in range(trace.layers):
                     hidden = np.asarray(trace.hidden[step, layer], dtype=np.float32)
@@ -152,6 +166,16 @@ class Ranks:
                         if layer < t < trace.layers
                     }
                     predictor.update(layer, routes[step, layer])
+        else:
+            for layer in range(trace.layers):
+                hidden = np.asarray(trace.hidden[:, layer], dtype=np.float32)
+                scores = predictor.scores(layer, hidden)
+                for i, step in enumerate(steps):
+                    out.table[i][layer] = {
+                        t: rank_experts(s[step], kmax).astype(np.int16)
+                        for t, s in scores.items()
+                        if layer < t < trace.layers
+                    }
         return out
 
     @classmethod
@@ -343,6 +367,20 @@ class Timing:
     workers: int = 6
     predictor_seconds: float = 0.0
 
+    def __post_init__(self) -> None:
+        workers = _strict_int(self.workers, "workers")
+        if workers < 1:
+            raise ValueError("workers must be positive")
+        object.__setattr__(self, "workers", workers)
+        for name in ("layer_compute", "token_compute", "task_latency", "predictor_seconds"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        for name in ("thread_bandwidth", "ssd_bandwidth"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+
 
 @dataclass(frozen=True)
 class SimConfig:
@@ -363,8 +401,27 @@ class SimConfig:
             raise ValueError(f"unknown policy {self.policy!r}")
         if self.protect not in PROTECT:
             raise ValueError(f"unknown protect mode {self.protect!r}")
+        if self.cache_policy not in {"lru", "lfu", "adaptive"}:
+            raise ValueError(f"unknown cache policy {self.cache_policy!r}")
+        from .predictors.base import validate_lookaheads
+
+        object.__setattr__(self, "lookaheads", validate_lookaheads(self.lookaheads))
+        for name in ("k", "prefetch_count", "chunk"):
+            value = _strict_int(getattr(self, name), name)
+            object.__setattr__(self, name, value)
+        if self.k < 0:
+            raise ValueError("k must be nonnegative")
+        if self.prefetch_count < 0:
+            raise ValueError("prefetch_count must be nonnegative")
         if self.chunk < 1:
             raise ValueError("chunk must be positive")
+        if not math.isfinite(self.cache_gib) or self.cache_gib <= 0:
+            raise ValueError("cache_gib must be finite and positive")
+        if self.max_speculative is not None:
+            value = _strict_int(self.max_speculative, "max_speculative")
+            if value < 0:
+                raise ValueError("max_speculative must be nonnegative")
+            object.__setattr__(self, "max_speculative", value)
 
     @property
     def uses_ranks(self) -> bool:
@@ -429,6 +486,15 @@ class SimStore:
     io: IOQueue = field(init=False)
 
     def __post_init__(self) -> None:
+        if isinstance(self.expert_bytes, bool):
+            raise ValueError("expert_bytes must be a positive integer")
+        try:
+            expert_bytes = operator.index(self.expert_bytes)
+        except TypeError:
+            raise ValueError("expert_bytes must be a positive integer") from None
+        if expert_bytes < 1:
+            raise ValueError("expert_bytes must be a positive integer")
+        object.__setattr__(self, "expert_bytes", expert_bytes)
         budget = int(self.config.cache_gib * GIB)
         if budget < self.expert_bytes:
             raise ValueError("cache must hold at least one expert")
@@ -441,7 +507,9 @@ class SimStore:
         default = min(
             slots, max(self.timing.workers * 2, self.config.prefetch_count * self.layers)
         )
-        self.max_speculative = self.config.max_speculative or default
+        self.max_speculative = (
+            self.config.max_speculative if self.config.max_speculative is not None else default
+        )
         self.futures: dict[tuple[int, int], tuple[float, bool]] = {}
         self.pending: set[tuple[int, int]] = set()
         self.ready: set[tuple[int, int]] = set()
@@ -594,6 +662,14 @@ def simulate(
     ranks: Ranks | None = None,
 ) -> dict:
     timing = timing or Timing()
+    steps = trace.steps()
+    if ranks is not None:
+        if len(ranks.table) != len(steps) or any(
+            len(row) != trace.layers for row in ranks.table
+        ):
+            raise ValueError("ranks shape does not match trace steps/layers")
+        if config.uses_ranks and ranks.kmax < config.k:
+            raise ValueError("ranks kmax must be at least config.k")
     if config.uses_ranks and ranks is None:
         if config.policy != "oracle":
             raise ValueError(f"policy {config.policy} needs predictor ranks")

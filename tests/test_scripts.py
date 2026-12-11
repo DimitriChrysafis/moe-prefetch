@@ -150,6 +150,18 @@ def test_pyproject_metadata():
     assert mlx and mlx[0].startswith("mlx>=")
 
 
+def test_simulate_args_validation():
+    assert simulate_mod.parse_args([]).kmax == 32
+    with pytest.raises(SystemExit):
+        simulate_mod.parse_args(["--kmax", "0"])
+    with pytest.raises(SystemExit):
+        simulate_mod.parse_args(["--max-runs", "0"])
+    with pytest.raises(SystemExit):
+        simulate_mod.parse_args(["--k", "-1"])
+    out = simulate_mod.table({"p": {"decode": _phase()}})
+    assert "prefill" in out and "0.00" in out
+
+
 def test_summarize_median():
     run = {key: float(i) for i, key in enumerate(bench.MEDIAN_KEYS)}
     later = {key: value + 2 for key, value in run.items()}

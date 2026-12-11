@@ -236,6 +236,91 @@ def test_sim_cache_heap_stays_bounded(clock):
     assert total <= 512
 
 
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"k": -1},
+        {"k": 1.5},
+        {"prefetch_count": -1},
+        {"cache_gib": 0},
+        {"cache_gib": float("inf")},
+        {"cache_policy": "bogus"},
+        {"lookaheads": (0,)},
+        {"lookaheads": (1, "2")},
+        {"max_speculative": -1},
+    ],
+)
+def test_sim_config_validated(over):
+    with pytest.raises(ValueError):
+        SimConfig(**over)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"workers": 0},
+        {"workers": 2.0},
+        {"thread_bandwidth": 0},
+        {"ssd_bandwidth": -1},
+        {"task_latency": float("nan")},
+        {"predictor_seconds": -1},
+    ],
+)
+def test_timing_validated(over):
+    with pytest.raises(ValueError):
+        Timing(**over)
+
+
+def test_ranks_validation_and_bounds():
+    with pytest.raises(ValueError, match="kmax"):
+        Ranks(0, 1, 2)
+    ranks = Ranks(4, 2, 3)
+    with pytest.raises(IndexError, match="step"):
+        ranks.get(2, 0)
+    with pytest.raises(IndexError, match="layer"):
+        ranks.get(0, 3)
+    with pytest.raises(IndexError, match="step"):
+        ranks.get(-1, 0)
+
+
+def test_stateful_predictor_requires_reset(traces):
+    from moe_prefetch.sim import Ranks as _Ranks
+
+    class UpdateOnly:
+        stateful = True
+        lookaheads = (1,)
+
+        def scores(self, layer, hidden):
+            return {}
+
+        def update(self, layer, routes):
+            pass
+
+    trace = load_traces(traces)[0]
+    with pytest.raises(ValueError, match="reset"):
+        _Ranks.from_predictor(trace, UpdateOnly(), kmax=2)
+
+
+def test_max_speculative_zero_disables_prefetch():
+    config = SimConfig(policy="oracle", cache_gib=8.0, max_speculative=0)
+    store = SimStore(2, 8, EXPERT_BYTES, config, Timing())
+    assert store.max_speculative == 0
+    store.prefetch(0.0, 1, [1, 2, 3])
+    assert store.stats.prefetch_submitted == 0
+    assert not store.pending
+
+
+def test_simulate_rejects_mismatched_ranks(traces):
+    trace = load_traces(traces)[0]
+    config = SimConfig(policy="predictor", k=8, cache_gib=8.0)
+    small = Ranks(2, len(trace.steps()), trace.layers)
+    with pytest.raises(ValueError, match="kmax"):
+        simulate(trace, config, Timing(), EXPERT_BYTES, small)
+    wrong = Ranks(32, len(trace.steps()) + 1, trace.layers)
+    with pytest.raises(ValueError, match="ranks shape"):
+        simulate(trace, config, Timing(), EXPERT_BYTES, wrong)
+
+
 def test_store_cap_matches_engine_formula():
     for policy in ("predictor", "heuristic", "oracle"):
         config = SimConfig(policy=policy, cache_gib=8.0, prefetch_count=2)
