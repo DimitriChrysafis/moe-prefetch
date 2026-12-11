@@ -6,7 +6,7 @@ from pathlib import Path
 from moe_prefetch import sim
 from moe_prefetch.predictors import load_predictor
 from moe_prefetch.predictors.data import list_runs, split_runs
-from moe_prefetch.sim import SimConfig, Timing, Trace, simulate
+from moe_prefetch.sim import SimConfig, Stats, Timing, Trace, simulate
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = Path.home() / "qwen3.8next/models/pipenetwork-Qwen3.8-Flash-Next-MLX-4bit"
@@ -43,38 +43,27 @@ def parse_args(argv=None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+STAT_KEYS = (
+    "tokens",
+    "seconds",
+    "stall_seconds",
+    "gets",
+    "hits",
+    "loads",
+    "loaded_bytes",
+    "prefetch_submitted",
+    "prefetch_hits",
+    "prefetch_inflight_hits",
+    "prefetch_wasted",
+    "evictions",
+)
+
+
 def aggregate(reports: list[dict]) -> dict:
     out = {}
     for phase in PHASES:
-        total = {}
-        for key in (
-            "tokens",
-            "seconds",
-            "stall_seconds",
-            "gets",
-            "hits",
-            "loads",
-            "loaded_bytes",
-            "prefetch_submitted",
-            "prefetch_hits",
-            "prefetch_inflight_hits",
-            "prefetch_wasted",
-            "evictions",
-        ):
-            total[key] = sum(r[phase][key] for r in reports)
-        out[phase] = {
-            **total,
-            "hit_rate": total["hits"] / total["gets"] if total["gets"] else 0.0,
-            "prefetch_hit_rate": (
-                total["prefetch_hits"] / total["prefetch_submitted"]
-                if total["prefetch_submitted"]
-                else 0.0
-            ),
-            "tok_s": total["tokens"] / total["seconds"] if total["seconds"] else 0.0,
-            "gib_per_token": (
-                total["loaded_bytes"] / sim.GIB / total["tokens"] if total["tokens"] else 0.0
-            ),
-        }
+        totals = Stats(**{key: sum(r[phase][key] for r in reports) for key in STAT_KEYS})
+        out[phase] = totals.report()
     return out
 
 
@@ -109,7 +98,18 @@ def main(argv=None) -> int:
     tokens = sum(len(t.routes) for t in traces)
     print(f"{len(traces)} {args.split} runs, {tokens} tokens", file=sys.stderr)
 
-    expert_bytes = args.expert_bytes or sim.checkpoint_expert_bytes(MODEL)
+    if args.expert_bytes:
+        expert_bytes = args.expert_bytes
+    else:
+        try:
+            expert_bytes = sim.checkpoint_expert_bytes(MODEL)
+        except (OSError, ValueError, KeyError) as error:
+            print(
+                f"cannot read expert size from {MODEL} ({error}); "
+                "pass --expert-bytes to simulate without the model",
+                file=sys.stderr,
+            )
+            return 1
     timing = Timing(
         layer_compute=args.layer_compute,
         token_compute=args.token_compute,

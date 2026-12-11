@@ -54,6 +54,66 @@ def test_compare_detects_divergence():
     assert bench.compare(same)["p"]["identical"] is True
 
 
+simulate_mod = load_script("simulate")
+
+
+def _phase(**over):
+    base = {
+        "tokens": 10,
+        "seconds": 2.0,
+        "stall_seconds": 0.5,
+        "gets": 100,
+        "hits": 60,
+        "loads": 40,
+        "loaded_bytes": 1 << 30,
+        "prefetch_submitted": 20,
+        "prefetch_hits": 10,
+        "prefetch_inflight_hits": 4,
+        "prefetch_wasted": 6,
+        "evictions": 3,
+    }
+    base.update(over)
+    return base
+
+
+def test_aggregate_matches_stats_report():
+    reports = [
+        {"prefill": _phase(), "decode": _phase()},
+        {"prefill": _phase(tokens=5, gets=50, hits=10), "decode": _phase(tokens=5)},
+    ]
+    agg = simulate_mod.aggregate(reports)
+    dec = agg["decode"]
+    assert dec["tokens"] == 15 and dec["gets"] == 200
+    assert dec["miss_coverage"] == pytest.approx(20 / (200 - 120 + 20 - 8))
+    assert dec["tok_s"] == pytest.approx(15 / 4.0)
+
+
+def test_simulate_missing_model_hint(tmp_path, monkeypatch, capsys):
+    from moe_prefetch.predictors.synthetic import random_gates, write_trace
+
+    root = tmp_path / "traces"
+    write_trace(root, "r0", random_gates(2, 8, 4, seed=0), n_prefill=4, n_decode=2, top_k=2)
+
+    def boom(_path):
+        raise FileNotFoundError("no index")
+
+    monkeypatch.setattr(simulate_mod.sim, "checkpoint_expert_bytes", boom)
+    rc = simulate_mod.main(
+        [
+            "--traces",
+            str(root),
+            "--split",
+            "all",
+            "--policy",
+            "none",
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 1
+    assert "--expert-bytes" in capsys.readouterr().err
+
+
 def test_summarize_median():
     run = {key: float(i) for i, key in enumerate(bench.MEDIAN_KEYS)}
     later = {key: value + 2 for key, value in run.items()}
