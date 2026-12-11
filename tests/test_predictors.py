@@ -288,7 +288,7 @@ def test_fit_linear_deterministic(traces, gates, tmp_path):
     assert load_predictor(tmp_path / "lin").rank == 2
 
 
-def test_load_gates_from_shards(tmp_path):
+def test_load_gates_from_shards(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
 
@@ -308,11 +308,24 @@ def test_load_gates_from_shards(tmp_path):
     expected = weights["language_model.model.layers.1.mlp.gate.weight"].float().numpy()
     np.testing.assert_array_equal(gates[1], expected)
     assert cache.exists()
-    # Same model again serves from cache even if the shards are gone.
-    shards = list(model.glob("*.safetensors"))
-    for shard in shards:
-        shard.rename(shard.with_suffix(".bak"))
+    # Same model again serves from cache without re-reading the shards.
+    from moe_prefetch import gates as gates_module
+
+    def boom(_path):
+        raise AssertionError("read_gates called despite cache hit")
+
+    monkeypatch.setattr(gates_module, "read_gates", boom)
     np.testing.assert_array_equal(load_gates(model, cache), gates)
+    monkeypatch.undo()
+    # Rewriting a shard in place changes the fingerprint and rebuilds.
+    save_file(
+        {k: torch.ones_like(v) for k, v in weights.items()}, str(model / "model-00001.safetensors")
+    )
+    rebuilt_inplace = load_gates(model, cache)
+    np.testing.assert_array_equal(rebuilt_inplace[1], np.ones((4, 8), np.float32))
+    # A corrupt cache rebuilds instead of failing.
+    cache.write_bytes(b"not a safetensors file")
+    np.testing.assert_array_equal(load_gates(model, cache), rebuilt_inplace)
     # A different model must not inherit the cached gates.
     other = tmp_path / "other"
     other.mkdir()

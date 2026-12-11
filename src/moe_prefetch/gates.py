@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -62,20 +64,47 @@ def read_gates(model_path: Path = MODEL_PATH) -> np.ndarray:
     return np.stack(gates)
 
 
+def _fingerprint(model_path: Path) -> str:
+    digest = hashlib.sha256()
+    index_bytes = (model_path / "model.safetensors.index.json").read_bytes()
+    digest.update(index_bytes)
+    config_path = model_path / "config.json"
+    if config_path.exists():
+        digest.update(config_path.read_bytes())
+    for shard in sorted(set(json.loads(index_bytes)["weight_map"].values())):
+        try:
+            st = (model_path / shard).stat()
+            digest.update(f"{shard}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+        except OSError:
+            digest.update(f"{shard}:missing\n".encode())
+    return digest.hexdigest()
+
+
 def load_gates(model_path: Path = MODEL_PATH, cache: Path | None = CACHE_PATH) -> np.ndarray:
     model_path = Path(model_path)
     cache = Path(cache) if cache is not None else None
-    if cache is not None and cache.exists():
-        with safe_open(str(cache), framework="np") as f:
-            meta = f.metadata() or {}
-        if meta.get("model_path") == str(model_path.resolve()):
-            return load_file(str(cache))["gates"]
+    try:
+        fingerprint = _fingerprint(model_path)
+    except (OSError, ValueError, KeyError):
+        fingerprint = None
+    if cache is not None and cache.exists() and fingerprint is not None:
+        try:
+            with safe_open(str(cache), framework="np") as f:
+                meta = f.metadata() or {}
+            if (
+                meta.get("model_path") == str(model_path.resolve())
+                and meta.get("fingerprint") == fingerprint
+            ):
+                return load_file(str(cache))["gates"]
+        except Exception:
+            pass
     gates = read_gates(model_path)
     if cache is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        save_file(
-            {"gates": gates},
-            str(cache),
-            metadata={"model_path": str(model_path.resolve())},
-        )
+        metadata = {"model_path": str(model_path.resolve())}
+        if fingerprint is not None:
+            metadata["fingerprint"] = fingerprint
+        tmp = cache.with_name(cache.name + ".tmp")
+        save_file({"gates": gates}, str(tmp), metadata=metadata)
+        os.replace(tmp, cache)
     return gates
