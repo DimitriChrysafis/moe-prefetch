@@ -282,3 +282,17 @@ def test_prompt_split_is_stable():
     assert get_prompt(ids[0]).id == ids[0]
     with pytest.raises(ValueError):
         get_prompts("test")
+
+
+def test_prompt_split_matches_golden_hashes():
+    import hashlib
+
+    prompts = get_prompts()
+    ids = [p.id for p in prompts]
+    assert len(ids) == 30
+    assert len(EVAL_IDS) == 8
+    eval_hash = hashlib.sha256("\n".join(sorted(EVAL_IDS)).encode()).hexdigest()
+    assert eval_hash == "b416b47d017ae3aa0eb8d60b5a59c26a01dff8bac52aa3cf4b7b4670a8b0b895"
+    all_hash = hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()
+    assert all_hash == "ffac6b0d4918b3b07cad4e614d0abe9d7b963e581697e1dbb54725e6858dbd93"
+    assert set(ids) >= EVAL_IDS
