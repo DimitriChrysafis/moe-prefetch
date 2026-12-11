@@ -231,6 +231,42 @@ def test_dequantize_roundtrip():
     np.testing.assert_allclose(out, direct, rtol=1e-6, atol=1e-6)
 
 
+@pytest.mark.parametrize("lookaheads", [(), (0,), (-1,), (1, 1), (2, 2)])
+def test_lookaheads_validated(gates, lookaheads):
+    scale = np.ones((LAYERS, max(len(lookaheads), 1), EXPERTS))
+    bias = np.zeros_like(scale)
+    with pytest.raises(ValueError, match="lookahead"):
+        HeuristicPredictor(lookaheads, LAYERS, EXPERTS)
+    with pytest.raises(ValueError, match="lookahead"):
+        FutureGatePredictor(gates, lookaheads)
+    with pytest.raises(ValueError, match="lookahead"):
+        LinearPredictor(gates, scale, bias, lookaheads=lookaheads)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"lookaheads": (0,)},
+        {"lookaheads": (1, 1)},
+        {"rank": -1},
+        {"loss": "bogus"},
+        {"temperature": 0},
+        {"batch": 0},
+        {"lr": 0},
+        {"epochs": -1},
+        {"val_fraction": 1.5},
+        {"patience": 0},
+        {"max_tokens": 0},
+        {"decode_weight": 0},
+        {"distill": -1},
+        {"threads": 0},
+    ],
+)
+def test_train_config_validated(over):
+    with pytest.raises(ValueError):
+        Config(**over)
+
+
 def test_read_artifact_requires_weights(tmp_path):
     from moe_prefetch.predictors.base import read_artifact
 

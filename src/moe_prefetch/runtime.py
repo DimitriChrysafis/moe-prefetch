@@ -7,7 +7,7 @@ import mlx.core as mx
 import numpy as np
 from colibri_runtime.model import StreamedSparseMoeBlock
 
-from .predictors.base import Predictor
+from .predictors.base import Predictor, validate_lookaheads
 
 _ACTIVE: dict[int, _Handle] = {}
 
@@ -37,6 +37,10 @@ def enable_predictive_prefetch(
     chunk: int = 1,
     parallel_demand: bool = False,
 ) -> _Handle:
+    if k < 0:
+        raise ValueError("k must be nonnegative")
+    if lookaheads:
+        lookaheads = validate_lookaheads(lookaheads)
     if id(model) in _ACTIVE:
         raise RuntimeError("predictive prefetch is already enabled for this model")
     handle = _Handle(model, predictor)

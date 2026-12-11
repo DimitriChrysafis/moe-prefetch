@@ -18,6 +18,17 @@ def targets(layer: int, lookaheads: tuple[int, ...], layers: int) -> list[int]:
     return [layer + d for d in lookaheads if 0 <= layer + d < layers]
 
 
+def validate_lookaheads(lookaheads) -> tuple[int, ...]:
+    lookaheads = tuple(int(d) for d in lookaheads)
+    if not lookaheads:
+        raise ValueError("lookaheads must not be empty")
+    if any(d < 1 for d in lookaheads):
+        raise ValueError("lookaheads must be positive")
+    if len(set(lookaheads)) != len(lookaheads):
+        raise ValueError("lookaheads must be unique")
+    return lookaheads
+
+
 def prepare(hidden: np.ndarray, norm: bool) -> np.ndarray:
     x = np.asarray(hidden, dtype=np.float32)
     if x.ndim == 1:

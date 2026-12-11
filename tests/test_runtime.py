@@ -105,6 +105,16 @@ def test_double_enable_rejected(checkpoint):
         model.close()
 
 
+def test_enable_validates_args_without_model():
+    stub = FutureGatePredictor(np.zeros((2, 4, 3), np.float32), lookaheads=(1,))
+    with pytest.raises(ValueError, match="k must be"):
+        runtime.enable_predictive_prefetch(object(), stub, k=-1)
+    with pytest.raises(ValueError, match="lookahead"):
+        runtime.enable_predictive_prefetch(object(), stub, lookaheads=(0,))
+    with pytest.raises(ValueError, match="lookahead"):
+        runtime.enable_predictive_prefetch(object(), stub, lookaheads=(1, 1))
+
+
 def test_top_experts_votes_across_tokens():
     scores = np.array([[0.0, 5.0, 4.0, 0.0], [0.0, 5.0, 0.0, 4.0], [3.0, 5.0, 0.0, 0.0]])
     assert runtime.top_experts(scores, 1) == [1]

@@ -1,6 +1,6 @@
 import numpy as np
 
-from .base import save_artifact, targets
+from .base import save_artifact, targets, validate_lookaheads
 
 
 class HeuristicPredictor:
@@ -8,7 +8,7 @@ class HeuristicPredictor:
     stateful = True
 
     def __init__(self, lookaheads=(1, 2, 3), layers: int = 48, experts: int = 512):
-        self.lookaheads = tuple(int(d) for d in lookaheads)
+        self.lookaheads = validate_lookaheads(lookaheads)
         self.layers = layers
         self.experts = experts
         self.reset()

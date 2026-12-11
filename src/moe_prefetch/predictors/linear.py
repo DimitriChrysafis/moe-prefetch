@@ -1,6 +1,6 @@
 import numpy as np
 
-from .base import prepare, save_artifact
+from .base import prepare, save_artifact, validate_lookaheads
 
 
 class LinearPredictor:
@@ -17,7 +17,7 @@ class LinearPredictor:
         lookaheads=(1, 2, 3),
         norm: bool = True,
     ):
-        self.lookaheads = tuple(int(d) for d in lookaheads)
+        self.lookaheads = validate_lookaheads(lookaheads)
         self.norm = bool(norm)
         self.layers, self.experts, self.hidden_dim = gates.shape
         n = len(self.lookaheads)
