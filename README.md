@@ -15,19 +15,19 @@ each of the 48 moe layers picks 10 of 512 experts per token. the engine only lea
 - read wait drops 53 to 68% on every prompt. the median goes from 37.9 s to 13.3 s.
 - 45 to 62% of prefetched experts get used. without the predictor, under 1.1%.
 - decode goes up on 5 prompts and down on 3. the median goes from 1.33 to 1.37 tok/s.
-- every prompt produces the same tokens with and without the predictor.
+- on these 8 prompts, every prompt produces the same tokens with and without the predictor.
 
 saving wait time didn't make decode faster. agent-fix-test dropped from 0.96 to 0.69 tok/s.
 
 ## offline recall
 
-on the held-out prompts, the predictor's top 10 contains the experts a layer really uses 67% of the time, one layer ahead. the engine's frequency heuristic gets 22%. the untrained router alone gets 63%.
+on the held-out traces, mean recall of the routed experts in the top 10 predicted experts is 67% one layer ahead (d=1), averaged over layers. the engine's frequency heuristic gets 22% and the untrained router (future gate) gets 63% on the same measure.
 
 ## what didn't work
 
 - without pinning, the cache evicts prefetched experts before they're used. hit rate falls to 8%, and decode drops to 1.06 tok/s against 1.35 without prefetch (six non-agent prompts).
 - less waiting didn't mean faster decode. bytes read went up on 7 of 8 prompts, because wrong guesses add reads. I suspect building mlx arrays on the main thread takes the rest.
-- the simulator was too optimistic. it predicted 1.54 to 3.68 tok/s from split reads. the real model gained about 7%. the simulator doesn't model python or mlx overhead.
+- the simulator was too optimistic. it predicted 1.54 to 3.68 tok/s from split reads. on the real model the median decode speed barely moved, 1.33 to 1.37 tok/s across the 8 prompts above. the simulator doesn't model python or mlx overhead.
 - long prefills got slower. agent-fix-test's time to first token went from 47 s to 80 s. I suspect parallel reads on long prefills. next step is limiting them to decode.
 
 ## layout
