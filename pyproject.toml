@@ -5,10 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "moe-prefetch"
 version = "0.1.0"
+description = "Predict MoE experts for upcoming layers and prefetch them from SSD"
 requires-python = ">=3.11"
 dependencies = [
   "qwen38next-local",
-  "mlx==0.32.2",
+  "mlx>=0.32.0",
   "numpy>=1.26",
   "safetensors>=0.4",
   "torch==2.13.0",

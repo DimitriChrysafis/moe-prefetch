@@ -137,6 +137,16 @@ def test_scripts_accept_model_flag(script):
     assert "--model" in proc.stdout
 
 
+def test_pyproject_metadata():
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    project = data["project"]
+    assert project["description"]
+    mlx = [d for d in project["dependencies"] if d.startswith("mlx")]
+    assert mlx and mlx[0].startswith("mlx>=")
+
+
 def test_summarize_median():
     run = {key: float(i) for i, key in enumerate(bench.MEDIAN_KEYS)}
     later = {key: value + 2 for key, value in run.items()}
