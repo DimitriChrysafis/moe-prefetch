@@ -10,9 +10,9 @@ from pathlib import Path
 import mlx.core as mx
 
 from moe_prefetch import trace
+from moe_prefetch.gates import MODEL_PATH as MODEL
 from moe_prefetch.prompts import get_prompts, split_of
 
-MODEL = Path.home() / "qwen3.8next/models/pipenetwork-Qwen3.8-Flash-Next-MLX-4bit"
 GIB = 1 << 30
 
 

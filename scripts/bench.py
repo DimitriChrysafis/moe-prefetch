@@ -13,9 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from moe_prefetch.gates import MODEL_PATH as MODEL
 from moe_prefetch.prompts import get_prompt, get_prompts
 
-MODEL = Path.home() / "qwen3.8next/models/pipenetwork-Qwen3.8-Flash-Next-MLX-4bit"
 GIB = 1 << 30
 MEDIAN_KEYS = (
     "ttft_s",

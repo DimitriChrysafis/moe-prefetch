@@ -4,12 +4,12 @@ import sys
 from pathlib import Path
 
 from moe_prefetch import sim
+from moe_prefetch.gates import MODEL_PATH as MODEL
 from moe_prefetch.predictors import load_predictor
 from moe_prefetch.predictors.data import list_runs, split_runs
 from moe_prefetch.sim import SimConfig, Stats, Timing, Trace, simulate
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = Path.home() / "qwen3.8next/models/pipenetwork-Qwen3.8-Flash-Next-MLX-4bit"
 PHASES = ("prefill", "decode")
 
 

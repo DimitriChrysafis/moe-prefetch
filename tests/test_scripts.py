@@ -114,6 +114,29 @@ def test_simulate_missing_model_hint(tmp_path, monkeypatch, capsys):
     assert "--expert-bytes" in capsys.readouterr().err
 
 
+def test_model_path_single_source():
+    from moe_prefetch.gates import MODEL_PATH
+
+    assert bench.MODEL == MODEL_PATH
+    assert simulate_mod.MODEL == MODEL_PATH
+    assert load_script("record_traces").MODEL == MODEL_PATH
+
+
+@pytest.mark.parametrize("script", ["train_predictors.py", "eval_predictors.py"])
+def test_scripts_accept_model_flag(script):
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / script), "--help"],
+        capture_output=True,
+        text=True,
+        cwd=str(ROOT),
+    )
+    assert proc.returncode == 0
+    assert "--model" in proc.stdout
+
+
 def test_summarize_median():
     run = {key: float(i) for i, key in enumerate(bench.MEDIAN_KEYS)}
     later = {key: value + 2 for key, value in run.items()}
