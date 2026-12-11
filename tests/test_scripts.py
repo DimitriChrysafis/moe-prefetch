@@ -64,6 +64,21 @@ def test_bench_counters_tolerate_missing_groups():
     assert bench.delta(got, got)["expert"] == {"loads": 0}
 
 
+def test_eval_predictors_names_and_table():
+    ev = load_script("eval_predictors")
+    assert ev.spec_name("heuristic") == "heuristic"
+    assert ev.spec_name("future_gate_norm") == "future_gate_norm"
+    assert ev.spec_name("artifacts/predictors/lin1") == "lin1"
+    results = {
+        "p": {
+            "latency": {"median_us": 12.0},
+            "summary": {"prefill": {"1": {"4": 0.5}}},
+        }
+    }
+    text = ev.table(results, [4, 8], ("prefill", "decode"))
+    assert "0.500" in text and "-n/a-" in text
+
+
 def test_compare_detects_divergence():
     results = [
         {"prompt_id": "p", "mode": "baseline", "runs": [{"generated_ids": [1, 2, 3]}]},
