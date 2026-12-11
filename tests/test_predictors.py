@@ -361,6 +361,14 @@ def test_lookaheads_validated(gates, lookaheads):
         LinearPredictor(gates, scale, bias, lookaheads=lookaheads)
 
 
+@pytest.mark.parametrize("lookaheads", ["12", (1.5,), (1.0,), (True,), (1, "2"), 3])
+def test_lookaheads_reject_non_ints(lookaheads):
+    from moe_prefetch.predictors.base import validate_lookaheads
+
+    with pytest.raises(ValueError, match="lookahead"):
+        validate_lookaheads(lookaheads)
+
+
 @pytest.mark.parametrize(
     "over",
     [

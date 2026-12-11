@@ -1,4 +1,5 @@
 import json
+import operator
 from pathlib import Path
 from typing import Protocol
 
@@ -19,7 +20,21 @@ def targets(layer: int, lookaheads: tuple[int, ...], layers: int) -> list[int]:
 
 
 def validate_lookaheads(lookaheads) -> tuple[int, ...]:
-    lookaheads = tuple(int(d) for d in lookaheads)
+    if isinstance(lookaheads, (str, bytes)):
+        raise ValueError("lookaheads must be a sequence of integers")
+    try:
+        items = list(lookaheads)
+    except TypeError:
+        raise ValueError("lookaheads must be a sequence of integers") from None
+    values = []
+    for d in items:
+        if isinstance(d, bool):
+            raise ValueError("lookaheads must contain only integers")
+        try:
+            values.append(operator.index(d))
+        except TypeError:
+            raise ValueError("lookaheads must contain only integers") from None
+    lookaheads = tuple(values)
     if not lookaheads:
         raise ValueError("lookaheads must not be empty")
     if any(d < 1 for d in lookaheads):

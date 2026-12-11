@@ -161,6 +161,16 @@ def test_enable_validates_args_without_model():
         runtime.enable_predictive_prefetch(object(), stub, lookaheads=(1, 1))
 
 
+def test_enable_rejects_sloppy_ints_and_lookaheads():
+    stub = FutureGatePredictor(np.zeros((2, 4, 3), np.float32), lookaheads=(1, 2))
+    bad = ({"k": True}, {"k": 8.0}, {"k": "8"}, {"chunk": 0}, {"chunk": 2.0}, {"lookaheads": ()})
+    for kwargs in bad:
+        with pytest.raises(ValueError):
+            runtime.enable_predictive_prefetch(object(), stub, **kwargs)
+    with pytest.raises(ValueError, match="subset"):
+        runtime.enable_predictive_prefetch(object(), stub, lookaheads=(3,))
+
+
 def test_top_experts_votes_across_tokens():
     scores = np.array([[0.0, 5.0, 4.0, 0.0], [0.0, 5.0, 0.0, 4.0], [3.0, 5.0, 0.0, 0.0]])
     assert runtime.top_experts(scores, 1) == [1]

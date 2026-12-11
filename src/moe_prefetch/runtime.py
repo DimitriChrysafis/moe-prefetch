@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 from collections import Counter
 from typing import Any
 
@@ -37,10 +38,26 @@ def enable_predictive_prefetch(
     chunk: int = 1,
     parallel_demand: bool = False,
 ) -> _Handle:
+    if isinstance(k, bool):
+        raise ValueError("k must be a nonnegative integer")
+    try:
+        k = operator.index(k)
+    except TypeError:
+        raise ValueError("k must be a nonnegative integer") from None
     if k < 0:
         raise ValueError("k must be nonnegative")
-    if lookaheads:
+    if isinstance(chunk, bool):
+        raise ValueError("chunk must be a positive integer")
+    try:
+        chunk = operator.index(chunk)
+    except TypeError:
+        raise ValueError("chunk must be a positive integer") from None
+    if chunk < 1:
+        raise ValueError("chunk must be a positive integer")
+    if lookaheads is not None:
         lookaheads = validate_lookaheads(lookaheads)
+        if not set(lookaheads) <= set(getattr(predictor, "lookaheads", ())):
+            raise ValueError("lookaheads must be a subset of predictor lookaheads")
     if id(model) in _ACTIVE:
         raise RuntimeError("predictive prefetch is already enabled for this model")
     if _ACTIVE:

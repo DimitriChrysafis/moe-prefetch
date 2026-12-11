@@ -68,12 +68,14 @@ def validate_opts(opt: list[tuple[str, Any]]) -> str | None:
             except (TypeError, ValueError) as error:
                 return f"invalid lookaheads: {error}"
         if key == "k":
+            import operator
+
             if isinstance(value, bool):
                 return "invalid k: expected nonnegative int"
             try:
-                if int(value) < 0 or int(value) != value:
+                if operator.index(value) < 0:
                     return "invalid k: expected nonnegative int"
-            except (TypeError, ValueError):
+            except TypeError:
                 return "invalid k: expected nonnegative int"
     return None
 
