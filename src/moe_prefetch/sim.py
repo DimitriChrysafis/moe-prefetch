@@ -231,7 +231,17 @@ class SimCache(ExpertCache):
         return None
 
     def _update_pinned(self) -> None:
+        # stats.pinned is maintained incrementally in put/pin/unpin instead.
         pass
+
+    def pin(self, key) -> bool:
+        entry = self._items.get(key)
+        if entry is None:
+            return False
+        if not entry.pinned:
+            entry.pinned = True
+            self.stats.pinned += 1
+        return True
 
     def get(self, key, count_miss: bool = True):
         value = super().get(key, count_miss)
@@ -275,6 +285,7 @@ class SimCache(ExpertCache):
             evicted.append((victim, entry))
         self._items[key] = _Entry(value, size, pin, hot, 1, engine_cache.monotonic())
         self.stats.bytes += size
+        self.stats.pinned += int(pin) - int(old.pinned if old is not None else False)
         self._adjust_partition(key, size)
         self.stats.evictions += len(evicted)
         self.stats.peak_bytes = max(self.stats.peak_bytes, self.stats.bytes)
@@ -282,10 +293,12 @@ class SimCache(ExpertCache):
         return True
 
     def unpin(self, key) -> bool:
-        if key not in self._items:
+        entry = self._items.get(key)
+        if entry is None:
             return False
-        self._items[key].pinned = False
-        self._update_pinned()
+        if entry.pinned:
+            entry.pinned = False
+            self.stats.pinned -= 1
         self._push(key)
         self._evict_if_needed()
         return True

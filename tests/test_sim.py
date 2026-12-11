@@ -86,7 +86,7 @@ def test_sim_cache_parity_with_engine(clock):
                 have.hot,
                 have.frequency,
             )
-        for field in ("hits", "misses", "evictions", "bytes", "rejected"):
+        for field in ("hits", "misses", "evictions", "bytes", "rejected", "pinned", "peak_bytes"):
             assert getattr(real.stats, field) == getattr(sim.stats, field)
 
 
