@@ -42,6 +42,9 @@ MEDIAN_KEYS = (
 )
 
 
+OPT_KEYS = {"k", "lookaheads", "heuristic", "protect", "chunk", "parallel_demand"}
+
+
 def parse_opt(text: str) -> tuple[str, Any]:
     key, sep, value = text.partition("=")
     if not sep or not key:
@@ -50,6 +53,29 @@ def parse_opt(text: str) -> tuple[str, Any]:
         return key, json.loads(value)
     except json.JSONDecodeError:
         return key, value
+
+
+def validate_opts(opt: list[tuple[str, Any]]) -> str | None:
+    bad = sorted({key for key, _ in opt} - OPT_KEYS)
+    if bad:
+        return f"unknown --opt keys: {', '.join(bad)} (allowed: {', '.join(sorted(OPT_KEYS))})"
+    for key, value in opt:
+        if key == "lookaheads":
+            from moe_prefetch.predictors.base import validate_lookaheads
+
+            try:
+                validate_lookaheads(value)
+            except (TypeError, ValueError) as error:
+                return f"invalid lookaheads: {error}"
+        if key == "k":
+            if isinstance(value, bool):
+                return "invalid k: expected nonnegative int"
+            try:
+                if int(value) < 0 or int(value) != value:
+                    return "invalid k: expected nonnegative int"
+            except (TypeError, ValueError):
+                return "invalid k: expected nonnegative int"
+    return None
 
 
 def parser() -> argparse.ArgumentParser:
@@ -349,6 +375,11 @@ def main(argv=None) -> int:
     if "predictor" in args.mode and args.predictor is None:
         print("--mode predictor needs --predictor <path>", file=sys.stderr)
         return 2
+    if args.opt:
+        error = validate_opts(args.opt)
+        if error is not None:
+            print(error, file=sys.stderr)
+            return 2
     prompt_ids = select_prompts(args)
     results = []
     for prompt_id in prompt_ids:
