@@ -54,6 +54,33 @@ def test_recall_hand_made():
     assert recall_at_k(scores, [[5, 4]], 99)[0] == 1.0
 
 
+def test_top_k_rejects_negative():
+    from moe_prefetch.predictors.metrics import top_k
+
+    with pytest.raises(ValueError, match="k must be"):
+        top_k(np.array([[1.0, 2, 3]]), -1)
+    with pytest.raises(ValueError, match="k must be"):
+        recall_at_k(np.array([[1.0, 2, 3]]), [[0]], -1)
+    assert top_k(np.array([[1.0, 2, 3]]), 0).shape == (1, 0)
+
+
+def test_evaluate_rejects_disjoint_lookaheads(traces, gates):
+    runs = list_runs(traces)
+    with pytest.raises(ValueError, match="lookahead"):
+        evaluate(FutureGatePredictor(gates), runs, ks=(4,), lookaheads=(5,))
+
+
+def test_latency_rejects_empty_lookaheads():
+    class Stub:
+        lookaheads = ()
+
+        def scores(self, layer, hidden):
+            raise AssertionError("unreachable")
+
+    with pytest.raises(ValueError, match="lookahead"):
+        latency(Stub(), DIM, LAYERS)
+
+
 def test_recall_rows_independent():
     scores = np.array([[0.0, 1, 2, 3], [3, 2, 1, 0]])
     np.testing.assert_allclose(recall_at_k(scores, [[3, 2], [3, 2]], 2), [1.0, 0.0])

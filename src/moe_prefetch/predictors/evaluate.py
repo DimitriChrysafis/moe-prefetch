@@ -82,6 +82,8 @@ def evaluate(predictor, runs: list[Run], ks=(10, 16, 24, 32), lookaheads=(1, 2, 
         raise ValueError("no traces to evaluate")
     layers = runs[0].routes.shape[1]
     lookaheads = tuple(d for d in lookaheads if d in predictor.lookaheads)
+    if not lookaheads:
+        raise ValueError("no lookaheads in common with predictor")
     stateful = getattr(predictor, "stateful", False)
     keys = lookaheads + (("next",) if stateful and hasattr(predictor, "next_token") else ())
     tally = Tally(keys, ks, layers)
@@ -98,6 +100,8 @@ def evaluate(predictor, runs: list[Run], ks=(10, 16, 24, 32), lookaheads=(1, 2, 
 
 
 def latency(predictor, hidden_dim: int, layers: int, repeats: int = 20, seed: int = 0) -> dict:
+    if not predictor.lookaheads:
+        raise ValueError("predictor has no lookaheads")
     rng = np.random.default_rng(seed)
     x = rng.standard_normal((1, hidden_dim)).astype(np.float32)
     active = range(max(1, layers - min(predictor.lookaheads)))

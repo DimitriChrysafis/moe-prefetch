@@ -13,7 +13,7 @@ _ACTIVE: dict[int, _Handle] = {}
 
 
 def top_experts(scores: np.ndarray, k: int) -> list[int]:
-    rows = np.atleast_2d(np.asarray(scores, dtype=np.float64))
+    rows = np.atleast_2d(np.asarray(scores, dtype=np.float32))
     take = min(max(int(k), 0), rows.shape[1])
     if take == 0:
         return []

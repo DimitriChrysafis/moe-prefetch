@@ -3,7 +3,11 @@ import numpy as np
 
 def top_k(scores: np.ndarray, k: int) -> np.ndarray:
     scores = np.asarray(scores)
+    if k < 0:
+        raise ValueError("k must be nonnegative")
     k = min(k, scores.shape[-1])
+    if k == 0:
+        return np.empty(scores.shape[:-1] + (0,), dtype=np.int64)
     if k == scores.shape[-1]:
         return np.broadcast_to(np.arange(k), scores.shape[:-1] + (k,))
     return np.argpartition(-scores, k - 1, axis=-1)[..., :k]
