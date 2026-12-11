@@ -19,6 +19,8 @@ class HeuristicPredictor:
         self.previous: list[np.ndarray | None] = [None] * self.layers
 
     def update(self, layer: int, routes: np.ndarray) -> None:
+        if not 0 <= layer < self.layers:
+            raise ValueError(f"layer out of range: {layer}")
         routes = np.asarray(routes).reshape(-1)
         selected = np.unique(routes)
         previous = self.previous[layer]
@@ -28,6 +30,8 @@ class HeuristicPredictor:
         self.previous[layer] = selected
 
     def scores(self, layer: int, hidden: np.ndarray) -> dict[int, np.ndarray]:
+        if not 0 <= layer < self.layers:
+            raise ValueError(f"layer out of range: {layer}")
         n = 1 if np.ndim(hidden) == 1 else len(hidden)
         return {
             t: np.broadcast_to(self.freq[t], (n, self.experts))
@@ -55,4 +59,8 @@ class HeuristicPredictor:
 
     @classmethod
     def from_artifact(cls, meta: dict, tensors: dict):
-        return cls(meta["lookaheads"], meta["layers"], meta["experts"])
+        return cls(
+            meta.get("lookaheads", (1, 2, 3)),
+            meta.get("layers", 48),
+            meta.get("experts", 512),
+        )

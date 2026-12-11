@@ -278,6 +278,63 @@ def test_read_artifact_requires_weights(tmp_path):
         read_artifact(path)
 
 
+def test_linear_down_up_pairing(gates):
+    n = 3
+    scale = np.ones((LAYERS, n, EXPERTS))
+    bias = np.zeros((LAYERS, n, EXPERTS))
+    down = np.zeros((LAYERS, n, DIM, 2))
+    up = np.zeros((LAYERS, n, 2, EXPERTS))
+    with pytest.raises(ValueError, match="together"):
+        LinearPredictor(gates, scale, bias, down=down, up=None, lookaheads=(1, 2, 3))
+    with pytest.raises(ValueError, match="together"):
+        LinearPredictor(gates, scale, bias, down=None, up=up, lookaheads=(1, 2, 3))
+    with pytest.raises(ValueError, match="required"):
+        LinearPredictor(gates, None, bias, lookaheads=(1, 2, 3))
+
+
+def test_scores_layer_bounds(gates):
+    x = np.ones((2, DIM), np.float32)
+    for predictor in (
+        HeuristicPredictor((1,), LAYERS, EXPERTS),
+        FutureGatePredictor(gates),
+        linear(gates),
+    ):
+        with pytest.raises(ValueError, match="layer"):
+            predictor.scores(LAYERS, x)
+        with pytest.raises(ValueError, match="layer"):
+            predictor.scores(-1, x)
+
+
+def test_rank0_linear_save_load_roundtrip(gates, tmp_path):
+    n = 3
+    predictor = LinearPredictor(
+        gates, np.ones((LAYERS, n, EXPERTS)), np.zeros((LAYERS, n, EXPERTS))
+    )
+    predictor.save(tmp_path / "rank0")
+    loaded = load_predictor(tmp_path / "rank0")
+    assert loaded.rank == 0
+    x = np.random.default_rng(0).standard_normal((2, DIM)).astype(np.float32)
+    for t, s in predictor.scores(0, x).items():
+        np.testing.assert_allclose(s, loaded.scores(0, x)[t], rtol=1e-2, atol=1e-2)
+
+
+def test_from_artifact_meta_defaults(gates):
+    fg = FutureGatePredictor.from_artifact({"kind": "future_gate"}, {"gates": gates})
+    assert fg.lookaheads == (1, 2, 3) and fg.norm is True
+    n = 3
+    lp = LinearPredictor.from_artifact(
+        {"kind": "linear"},
+        {
+            "gates": gates,
+            "scale": np.ones((LAYERS, n, EXPERTS), np.float32),
+            "bias": np.zeros((LAYERS, n, EXPERTS), np.float32),
+        },
+    )
+    assert lp.lookaheads == (1, 2, 3) and lp.norm is True
+    heur = HeuristicPredictor.from_artifact({}, {})
+    assert heur.lookaheads == (1, 2, 3) and heur.layers == 48 and heur.experts == 512
+
+
 def test_failed_save_leaves_no_meta(tmp_path, monkeypatch):
     from moe_prefetch.predictors import base
 
