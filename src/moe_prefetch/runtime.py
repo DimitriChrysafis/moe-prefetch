@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import operator
-from collections import Counter
 from typing import Any
 
 import mlx.core as mx
@@ -18,14 +17,17 @@ def top_experts(scores: np.ndarray, k: int) -> list[int]:
     take = min(max(int(k), 0), rows.shape[1])
     if take == 0:
         return []
-    votes: Counter[int] = Counter()
-    totals: Counter[int] = Counter()
-    for row in rows:
-        for expert in np.argpartition(-row, take - 1)[:take]:
-            votes[int(expert)] += 1
-            totals[int(expert)] += row[expert]
-    ranked = sorted(votes, key=lambda e: (-votes[e], -totals[e], e))
-    return ranked[:take]
+    picks = np.argpartition(-rows, take - 1, axis=1)[:, :take]
+    flat = picks.ravel()
+    votes = np.bincount(flat, minlength=rows.shape[1])
+    totals = np.bincount(
+        flat,
+        weights=np.take_along_axis(rows, picks, axis=1).ravel().astype(np.float64),
+        minlength=rows.shape[1],
+    )
+    candidates = np.nonzero(votes)[0]
+    order = np.lexsort((candidates, -totals[candidates], -votes[candidates]))
+    return candidates[order][:take].tolist()
 
 
 def enable_predictive_prefetch(
