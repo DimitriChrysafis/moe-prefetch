@@ -1,6 +1,6 @@
 import numpy as np
 
-from .base import prepare, save_artifact
+from .base import prepare, save_artifact, validate_lookaheads
 
 
 class LinearPredictor:
@@ -17,8 +17,12 @@ class LinearPredictor:
         lookaheads=(1, 2, 3),
         norm: bool = True,
     ):
-        self.lookaheads = tuple(int(d) for d in lookaheads)
+        self.lookaheads = validate_lookaheads(lookaheads)
         self.norm = bool(norm)
+        if gates is None or scale is None or bias is None:
+            raise ValueError("gates, scale and bias are required")
+        if (down is None) != (up is None):
+            raise ValueError("down and up must be given together")
         self.layers, self.experts, self.hidden_dim = gates.shape
         n = len(self.lookaheads)
         if scale.shape != (self.layers, n, self.experts) or bias.shape != scale.shape:
@@ -39,8 +43,10 @@ class LinearPredictor:
             self.up = up.astype(np.float32)
 
     def scores(self, layer: int, hidden: np.ndarray) -> dict[int, np.ndarray]:
+        if not 0 <= layer < self.layers:
+            raise ValueError(f"layer out of range: {layer}")
         x = prepare(hidden, self.norm)
-        low = x @ self.down[layer] if self.rank else None
+        low = None
         out = {}
         for i, d in enumerate(self.lookaheads):
             t = layer + d
@@ -48,6 +54,8 @@ class LinearPredictor:
                 continue
             s = (x @ self.weight[t]) * self.scale[layer, i] + self.bias[layer, i]
             if self.rank:
+                if low is None:
+                    low = x @ self.down[layer]
                 s += low[:, i * self.rank : (i + 1) * self.rank] @ self.up[layer, i]
             out[t] = s
         return out
@@ -88,6 +96,6 @@ class LinearPredictor:
             f32["bias"],
             f32.get("down"),
             f32.get("up"),
-            meta["lookaheads"],
-            meta["norm"],
+            meta.get("lookaheads", (1, 2, 3)),
+            meta.get("norm", True),
         )

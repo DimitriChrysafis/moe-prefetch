@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .base import prepare
+from .base import prepare, validate_lookaheads
 from .data import Run
 from .linear import LinearPredictor
 
@@ -28,6 +28,37 @@ class Config:
     eval_k: int = 16
     seed: int = 0
     threads: int = 4
+
+    def __post_init__(self) -> None:
+        self.lookaheads = validate_lookaheads(self.lookaheads)
+        if self.rank < 0:
+            raise ValueError("rank must be nonnegative")
+        if self.loss not in {"softmax", "bce"}:
+            raise ValueError(f"unknown loss {self.loss!r}")
+        if self.temperature <= 0:
+            raise ValueError("temperature must be positive")
+        if self.batch < 1:
+            raise ValueError("batch must be positive")
+        if self.lr <= 0:
+            raise ValueError("lr must be positive")
+        if self.epochs < 0:
+            raise ValueError("epochs must be nonnegative")
+        if not 0 <= self.val_fraction < 1:
+            raise ValueError("val_fraction must be in [0, 1)")
+        if self.patience < 1:
+            raise ValueError("patience must be positive")
+        if self.max_tokens < 1:
+            raise ValueError("max_tokens must be positive")
+        if self.decode_weight <= 0:
+            raise ValueError("decode_weight must be positive")
+        if self.distill < 0:
+            raise ValueError("distill must be nonnegative")
+        if self.weight_decay < 0:
+            raise ValueError("weight_decay must be nonnegative")
+        if self.eval_k < 1:
+            raise ValueError("eval_k must be positive")
+        if self.threads < 1:
+            raise ValueError("threads must be positive")
 
 
 def split_val(runs: list[Run], fraction: float) -> tuple[list[Run], list[Run]]:

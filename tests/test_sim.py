@@ -86,7 +86,7 @@ def test_sim_cache_parity_with_engine(clock):
                 have.hot,
                 have.frequency,
             )
-        for field in ("hits", "misses", "evictions", "bytes", "rejected"):
+        for field in ("hits", "misses", "evictions", "bytes", "rejected", "pinned", "peak_bytes"):
             assert getattr(real.stats, field) == getattr(sim.stats, field)
 
 
@@ -224,6 +224,29 @@ def test_ranks_oracle_predicts_future(traces):
                 if len(step) == 1:
                     actual = set(routes[step[0], layer + d].tolist())
                     assert actual <= picks
+
+
+def test_sim_cache_heap_stays_bounded(clock):
+    sim = SimCache(max_bytes=100, policy="lru", partitions=2)
+    for key in [(0, 0), (0, 1), (1, 0), (1, 1)]:
+        sim.put(key, 1, 10)
+    for i in range(5000):
+        sim.get((i % 2, i % 2))
+    total = sum(len(heap) for heap in sim._heaps.values())
+    assert total <= 512
+
+
+def test_store_cap_matches_engine_formula():
+    for policy in ("predictor", "heuristic", "oracle"):
+        config = SimConfig(policy=policy, cache_gib=8.0, prefetch_count=2)
+        store = SimStore(48, 512, EXPERT_BYTES, config, Timing(workers=6))
+        assert store.max_speculative == max(6 * 2, 2 * 48)
+
+
+def test_trace_load_keeps_routes_mapped(traces):
+    trace = load_traces(traces)[0]
+    assert isinstance(trace.routes, np.memmap)
+    assert trace.routes.base is not None
 
 
 def test_trace_steps_split_phase(traces):

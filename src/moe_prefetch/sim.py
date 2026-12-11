@@ -63,8 +63,12 @@ class Trace:
         meta = json.loads((path / "meta.json").read_text())
         if meta.get("format") != 1:
             raise ValueError(f"unsupported trace format in {path}")
-        routes = np.load(path / "routes.npy", mmap_mode="r").astype(np.int16)
-        phase = np.load(path / "phase.npy").astype(np.uint8)
+        routes_mm = np.load(path / "routes.npy", mmap_mode="r")
+        routes = routes_mm if routes_mm.dtype == np.int16 else routes_mm.astype(np.int16)
+        phase_mm = np.load(path / "phase.npy", mmap_mode="r")
+        phase = phase_mm if phase_mm.dtype == np.uint8 else phase_mm.astype(np.uint8)
+        if routes.ndim != 3 or phase.ndim != 1:
+            raise ValueError(f"bad trace shapes in {path}: {routes.shape}, {phase.shape}")
         if len(phase) != len(routes):
             raise ValueError(f"routes and phase length differ in {path}")
         return cls(meta.get("run_id", path.name), meta, routes, phase, path)
@@ -176,32 +180,51 @@ class SimCache(ExpertCache):
         super().__init__(*args, **kwargs)
         self._heaps: defaultdict[tuple, list] = defaultdict(list)
 
+    def _rank(self, entry):
+        if self.policy == "lru":
+            return (entry.touched,)
+        if self.policy == "lfu":
+            return (entry.frequency, entry.touched)
+        return (
+            (entry.frequency + (4 if entry.hot else 0)) / max(entry.nbytes, 1),
+            entry.touched,
+        )
+
     def _push(self, key) -> None:
         entry = self._items.get(key)
         if entry is None or entry.pinned:
             return
-        if self.policy == "lru":
-            rank = (entry.touched,)
-        elif self.policy == "lfu":
-            rank = (entry.frequency, entry.touched)
-        else:
-            rank = (
-                (entry.frequency + (4 if entry.hot else 0)) / max(entry.nbytes, 1),
-                entry.touched,
-            )
-        heap = self._heaps[(self._partition(key), entry.hot)]
-        heapq.heappush(heap, (rank, entry.touched, entry.frequency, key))
+        bucket = (self._partition(key), entry.hot)
+        heap = self._heaps[bucket]
+        heapq.heappush(
+            heap, (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
+        )
+        if len(heap) > 4 * len(self._items) + 64:
+            self._compact(bucket)
+
+    def _compact(self, bucket) -> None:
+        partition, hot = bucket
+        heap = [
+            (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
+            for key, entry in self._items.items()
+            if not entry.pinned
+            and entry.hot == hot
+            and self._partition(key) == partition
+        ]
+        heapq.heapify(heap)
+        self._heaps[bucket] = heap
 
     def _top(self, bucket):
         heap = self._heaps.get(bucket)
         while heap:
-            _, touched, frequency, key = heap[0]
+            _, touched, frequency, nbytes, key = heap[0]
             entry = self._items.get(key)
             if (
                 entry is not None
                 and not entry.pinned
                 and entry.touched == touched
                 and entry.frequency == frequency
+                and entry.nbytes == nbytes
                 and entry.hot == bucket[1]
             ):
                 return heap[0]
@@ -227,11 +250,21 @@ class SimCache(ExpertCache):
         for group in groups:
             cold, hot = self._best(group, False), self._best(group, True)
             if cold is not None or hot is not None:
-                return (cold or hot)[3]
+                return (cold or hot)[4]
         return None
 
     def _update_pinned(self) -> None:
+        # stats.pinned is maintained incrementally in put/pin/unpin instead.
         pass
+
+    def pin(self, key) -> bool:
+        entry = self._items.get(key)
+        if entry is None:
+            return False
+        if not entry.pinned:
+            entry.pinned = True
+            self.stats.pinned += 1
+        return True
 
     def get(self, key, count_miss: bool = True):
         value = super().get(key, count_miss)
@@ -275,6 +308,7 @@ class SimCache(ExpertCache):
             evicted.append((victim, entry))
         self._items[key] = _Entry(value, size, pin, hot, 1, engine_cache.monotonic())
         self.stats.bytes += size
+        self.stats.pinned += int(pin) - int(old.pinned if old is not None else False)
         self._adjust_partition(key, size)
         self.stats.evictions += len(evicted)
         self.stats.peak_bytes = max(self.stats.peak_bytes, self.stats.bytes)
@@ -282,10 +316,12 @@ class SimCache(ExpertCache):
         return True
 
     def unpin(self, key) -> bool:
-        if key not in self._items:
+        entry = self._items.get(key)
+        if entry is None:
             return False
-        self._items[key].pinned = False
-        self._update_pinned()
+        if entry.pinned:
+            entry.pinned = False
+            self.stats.pinned -= 1
         self._push(key)
         self._evict_if_needed()
         return True
@@ -401,8 +437,10 @@ class SimStore:
         )
         self.io = IOQueue(self.timing)
         slots = budget // self.expert_bytes
-        count = self.config.prefetch_count if self.config.uses_heuristic else 0
-        default = min(slots, max(self.timing.workers * 2, count * self.layers))
+        # Mirrors ExpertStore construction in the engine.
+        default = min(
+            slots, max(self.timing.workers * 2, self.config.prefetch_count * self.layers)
+        )
         self.max_speculative = self.config.max_speculative or default
         self.futures: dict[tuple[int, int], tuple[float, bool]] = {}
         self.pending: set[tuple[int, int]] = set()

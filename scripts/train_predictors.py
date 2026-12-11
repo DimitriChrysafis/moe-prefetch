@@ -18,7 +18,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="linear")
     ap.add_argument("--traces", default=str(ROOT / "traces"))
-    ap.add_argument("--gates")
+    ap.add_argument("--gates", help="cached gates.safetensors file to read gates from")
+    ap.add_argument("--model", help="model directory to read gates from (ignored with --gates)")
     ap.add_argument("--out", default=str(ROOT / "artifacts" / "predictors"))
     ap.add_argument("--lookaheads", type=int, nargs="+", default=list(defaults.lookaheads))
     ap.add_argument("--rank", type=int, default=defaults.rank)
@@ -60,7 +61,12 @@ def main() -> int:
     if not runs:
         print(f"no train traces in {args.traces}", file=sys.stderr)
         return 1
-    gates = load_file(args.gates)["gates"] if args.gates else load_gates()
+    if args.gates:
+        gates = load_file(args.gates)["gates"]
+    elif args.model:
+        gates = load_gates(Path(args.model))
+    else:
+        gates = load_gates()
     start = time.time()
     predictor = fit_linear(runs, gates, cfg)
     extra = {

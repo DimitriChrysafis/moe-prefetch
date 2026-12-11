@@ -37,6 +37,9 @@ on the held-out prompts, the predictor's top 10 contains the experts a layer rea
 - `scripts/eval_predictors.py`: recall on held-out prompts
 - `scripts/simulate.py`: replays traces without loading the model
 - `scripts/bench.py`: baseline vs predictor, fresh process per run
+- `src/moe_prefetch/sim.py`: offline cache and IO simulator
+- `src/moe_prefetch/trace.py`, `gates.py`, `prompts.py`: trace capture, gate weights, prompts and the train/eval split
+- `src/moe_prefetch/predictors/`: heuristic, future gate and linear predictors, training and recall eval
 - `moe_prefetch.runtime`: the hook that submits the reads
 
 ## run it
@@ -48,7 +51,9 @@ pip install -e '.[dev]'
 pytest
 ```
 
-scripts default to `~/qwen3.8next/models/pipenetwork-Qwen3.8-Flash-Next-MLX-4bit`. use `--model` to change it. run one model process at a time, or the ssd contention ruins the timings.
+scripts default to `~/qwen3.8next/models/pipenetwork-Qwen3.8-Flash-Next-MLX-4bit`. use `--model` to change it. run one model process at a time, or the ssd contention ruins the timings. when a prompt is truncated to fit the trace budget, `encode` keeps the last tokens and drops the head.
+
+`scripts/simulate.py` can run without the model files with `--expert-bytes`. it still needs recorded traces.
 
 ```sh
 python scripts/record_traces.py
@@ -61,4 +66,4 @@ python scripts/bench.py --mode baseline predictor --predictor artifacts/predicto
 
 ## tests
 
-37 tests. the runtime hook must produce identical tokens and logits with prefetch on and off.
+86 tests. the runtime hook must produce identical tokens and logits with prefetch on and off.

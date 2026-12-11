@@ -54,6 +54,33 @@ def test_recall_hand_made():
     assert recall_at_k(scores, [[5, 4]], 99)[0] == 1.0
 
 
+def test_top_k_rejects_negative():
+    from moe_prefetch.predictors.metrics import top_k
+
+    with pytest.raises(ValueError, match="k must be"):
+        top_k(np.array([[1.0, 2, 3]]), -1)
+    with pytest.raises(ValueError, match="k must be"):
+        recall_at_k(np.array([[1.0, 2, 3]]), [[0]], -1)
+    assert top_k(np.array([[1.0, 2, 3]]), 0).shape == (1, 0)
+
+
+def test_evaluate_rejects_disjoint_lookaheads(traces, gates):
+    runs = list_runs(traces)
+    with pytest.raises(ValueError, match="lookahead"):
+        evaluate(FutureGatePredictor(gates), runs, ks=(4,), lookaheads=(5,))
+
+
+def test_latency_rejects_empty_lookaheads():
+    class Stub:
+        lookaheads = ()
+
+        def scores(self, layer, hidden):
+            raise AssertionError("unreachable")
+
+    with pytest.raises(ValueError, match="lookahead"):
+        latency(Stub(), DIM, LAYERS)
+
+
 def test_recall_rows_independent():
     scores = np.array([[0.0, 1, 2, 3], [3, 2, 1, 0]])
     np.testing.assert_allclose(recall_at_k(scores, [[3, 2], [3, 2]], 2), [1.0, 0.0])
@@ -71,6 +98,7 @@ def test_trace_listing_and_split(traces):
     assert not {r.prompt_id for r in split["train"]} & {r.prompt_id for r in split["eval"]}
     assert runs[0].routes.shape == (30, LAYERS, TOP_K)
     assert runs[0].hidden(2).shape == (30, DIM)
+    assert runs[0].hidden_mm is runs[0].hidden_mm
 
 
 @pytest.mark.parametrize("kind", ["heuristic", "future_gate", "linear"])
@@ -190,4 +218,171 @@ def test_load_gates_from_shards(tmp_path):
     expected = weights["language_model.model.layers.1.mlp.gate.weight"].float().numpy()
     np.testing.assert_array_equal(gates[1], expected)
     assert cache.exists()
-    np.testing.assert_array_equal(load_gates(tmp_path / "missing", cache), gates)
+    # Same model again serves from cache even if the shards are gone.
+    shards = list(model.glob("*.safetensors"))
+    for shard in shards:
+        shard.rename(shard.with_suffix(".bak"))
+    np.testing.assert_array_equal(load_gates(model, cache), gates)
+    # A different model must not inherit the cached gates.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "config.json").write_text(json.dumps({"text_config": {"num_hidden_layers": 2}}))
+    other_weights = {
+        f"language_model.model.layers.{i}.mlp.gate.weight": torch.ones(4, 8) for i in range(2)
+    }
+    save_file(other_weights, str(other / "model-00001.safetensors"))
+    (other / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(other_weights, "model-00001.safetensors")})
+    )
+    rebuilt = load_gates(other, cache)
+    np.testing.assert_array_equal(rebuilt[0], np.ones((4, 8), np.float32))
+
+
+def test_dequantize_roundtrip():
+    mx = pytest.importorskip("mlx.core")
+    from moe_prefetch.gates import _dequantize
+
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((8, 128)).astype(np.float32)
+    packed, scales, biases = mx.quantize(mx.array(x), group_size=64, bits=4)
+    out = _dequantize(
+        np.array(packed),
+        np.array(scales.astype(mx.float32)),
+        np.array(biases.astype(mx.float32)),
+        4,
+        64,
+    )
+    direct = np.asarray(
+        mx.dequantize(packed, scales, biases, group_size=64, bits=4).astype(mx.float32)
+    )
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(out, direct, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("lookaheads", [(), (0,), (-1,), (1, 1), (2, 2)])
+def test_lookaheads_validated(gates, lookaheads):
+    scale = np.ones((LAYERS, max(len(lookaheads), 1), EXPERTS))
+    bias = np.zeros_like(scale)
+    with pytest.raises(ValueError, match="lookahead"):
+        HeuristicPredictor(lookaheads, LAYERS, EXPERTS)
+    with pytest.raises(ValueError, match="lookahead"):
+        FutureGatePredictor(gates, lookaheads)
+    with pytest.raises(ValueError, match="lookahead"):
+        LinearPredictor(gates, scale, bias, lookaheads=lookaheads)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"lookaheads": (0,)},
+        {"lookaheads": (1, 1)},
+        {"rank": -1},
+        {"loss": "bogus"},
+        {"temperature": 0},
+        {"batch": 0},
+        {"lr": 0},
+        {"epochs": -1},
+        {"val_fraction": 1.5},
+        {"patience": 0},
+        {"max_tokens": 0},
+        {"decode_weight": 0},
+        {"distill": -1},
+        {"threads": 0},
+    ],
+)
+def test_train_config_validated(over):
+    with pytest.raises(ValueError):
+        Config(**over)
+
+
+def test_read_artifact_requires_weights(tmp_path):
+    from moe_prefetch.predictors.base import read_artifact
+
+    path = tmp_path / "broken"
+    path.mkdir()
+    (path / "meta.json").write_text(json.dumps({"kind": "future_gate"}))
+    with pytest.raises(FileNotFoundError, match="weights"):
+        read_artifact(path)
+
+
+def test_linear_down_up_pairing(gates):
+    n = 3
+    scale = np.ones((LAYERS, n, EXPERTS))
+    bias = np.zeros((LAYERS, n, EXPERTS))
+    down = np.zeros((LAYERS, n, DIM, 2))
+    up = np.zeros((LAYERS, n, 2, EXPERTS))
+    with pytest.raises(ValueError, match="together"):
+        LinearPredictor(gates, scale, bias, down=down, up=None, lookaheads=(1, 2, 3))
+    with pytest.raises(ValueError, match="together"):
+        LinearPredictor(gates, scale, bias, down=None, up=up, lookaheads=(1, 2, 3))
+    with pytest.raises(ValueError, match="required"):
+        LinearPredictor(gates, None, bias, lookaheads=(1, 2, 3))
+
+
+def test_scores_layer_bounds(gates):
+    x = np.ones((2, DIM), np.float32)
+    for predictor in (
+        HeuristicPredictor((1,), LAYERS, EXPERTS),
+        FutureGatePredictor(gates),
+        linear(gates),
+    ):
+        with pytest.raises(ValueError, match="layer"):
+            predictor.scores(LAYERS, x)
+        with pytest.raises(ValueError, match="layer"):
+            predictor.scores(-1, x)
+
+
+def test_rank0_linear_save_load_roundtrip(gates, tmp_path):
+    n = 3
+    predictor = LinearPredictor(
+        gates, np.ones((LAYERS, n, EXPERTS)), np.zeros((LAYERS, n, EXPERTS))
+    )
+    predictor.save(tmp_path / "rank0")
+    loaded = load_predictor(tmp_path / "rank0")
+    assert loaded.rank == 0
+    x = np.random.default_rng(0).standard_normal((2, DIM)).astype(np.float32)
+    for t, s in predictor.scores(0, x).items():
+        np.testing.assert_allclose(s, loaded.scores(0, x)[t], rtol=1e-2, atol=1e-2)
+
+
+def test_from_artifact_meta_defaults(gates):
+    fg = FutureGatePredictor.from_artifact({"kind": "future_gate"}, {"gates": gates})
+    assert fg.lookaheads == (1, 2, 3) and fg.norm is True
+    n = 3
+    lp = LinearPredictor.from_artifact(
+        {"kind": "linear"},
+        {
+            "gates": gates,
+            "scale": np.ones((LAYERS, n, EXPERTS), np.float32),
+            "bias": np.zeros((LAYERS, n, EXPERTS), np.float32),
+        },
+    )
+    assert lp.lookaheads == (1, 2, 3) and lp.norm is True
+    heur = HeuristicPredictor.from_artifact({}, {})
+    assert heur.lookaheads == (1, 2, 3) and heur.layers == 48 and heur.experts == 512
+
+
+def test_failed_save_leaves_no_meta(tmp_path, monkeypatch):
+    from moe_prefetch.predictors import base
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(base, "save_file", boom)
+    path = tmp_path / "x"
+    with pytest.raises(OSError):
+        base.save_artifact(path, {"kind": "heuristic"}, {"w": np.ones(2)})
+    assert not (path / "meta.json").exists()
+
+
+def test_list_runs_skips_partial_and_corrupt(traces):
+    import shutil
+
+    shutil.copytree(traces / "run0", traces / "run0.partial")
+    corrupt = traces / "corrupt"
+    corrupt.mkdir()
+    (corrupt / "meta.json").write_text(json.dumps({"run_id": "corrupt"}))
+    for name in ("routes", "weights", "hidden", "phase"):
+        np.save(corrupt / f"{name}.npy", np.array(3))
+    runs = list_runs(traces)
+    assert [r.run_id for r in runs] == [f"run{i}" for i in range(8)]

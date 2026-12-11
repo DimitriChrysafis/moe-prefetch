@@ -1,0 +1,27 @@
+name: tests
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: moe-prefetch
+      - uses: actions/checkout@v4
+        with:
+          repository: DimitriChrysafis/qwen3.8-flash-next
+          path: qwen3.8-flash-next
+      - uses: astral-sh/setup-uv@v4
+      - name: install
+        working-directory: moe-prefetch
+        run: |
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ../qwen3.8-flash-next -e '.[dev]'
+      - name: lint
+        working-directory: moe-prefetch
+        run: .venv/bin/python -m ruff check .
+      - name: test
+        working-directory: moe-prefetch
+        run: .venv/bin/python -m pytest -q

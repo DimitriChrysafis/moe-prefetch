@@ -7,13 +7,13 @@ import mlx.core as mx
 import numpy as np
 from colibri_runtime.model import StreamedSparseMoeBlock
 
-from .predictors.base import Predictor
+from .predictors.base import Predictor, validate_lookaheads
 
 _ACTIVE: dict[int, _Handle] = {}
 
 
 def top_experts(scores: np.ndarray, k: int) -> list[int]:
-    rows = np.atleast_2d(np.asarray(scores, dtype=np.float64))
+    rows = np.atleast_2d(np.asarray(scores, dtype=np.float32))
     take = min(max(int(k), 0), rows.shape[1])
     if take == 0:
         return []
@@ -37,8 +37,17 @@ def enable_predictive_prefetch(
     chunk: int = 1,
     parallel_demand: bool = False,
 ) -> _Handle:
+    if k < 0:
+        raise ValueError("k must be nonnegative")
+    if lookaheads:
+        lookaheads = validate_lookaheads(lookaheads)
     if id(model) in _ACTIVE:
         raise RuntimeError("predictive prefetch is already enabled for this model")
+    if _ACTIVE:
+        # The block __call__ patch is class-wide, so hooks would stack.
+        raise RuntimeError(
+            "predictive prefetch is already enabled for another model; disable it first"
+        )
     handle = _Handle(model, predictor)
     _ACTIVE[id(model)] = handle
     try:
@@ -105,10 +114,11 @@ class _Handle:
             if stateful and block.layer_idx == 0 and x.shape[1] > 1:
                 predictor.reset()
             state["x"] = x
-            out = original_call(block, x)
-            for key in [key for key in self.pinned if key[0] == block.layer_idx]:
-                release(key)
-            return out
+            try:
+                return original_call(block, x)
+            finally:
+                for key in [key for key in self.pinned if key[0] == block.layer_idx]:
+                    release(key)
 
         def record_route(layer: int, experts) -> None:
             state["routes"] = np.asarray(list(experts), dtype=np.int64).reshape(-1)

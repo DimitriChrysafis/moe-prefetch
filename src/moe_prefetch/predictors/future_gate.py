@@ -1,6 +1,6 @@
 import numpy as np
 
-from .base import prepare, save_artifact, targets
+from .base import prepare, save_artifact, targets, validate_lookaheads
 
 
 class FutureGatePredictor:
@@ -8,12 +8,14 @@ class FutureGatePredictor:
     stateful = False
 
     def __init__(self, gates: np.ndarray, lookaheads=(1, 2, 3), norm: bool = True):
-        self.lookaheads = tuple(int(d) for d in lookaheads)
+        self.lookaheads = validate_lookaheads(lookaheads)
         self.norm = bool(norm)
         self.layers, self.experts, self.hidden_dim = gates.shape
         self.weight = np.ascontiguousarray(np.swapaxes(gates, 1, 2), dtype=np.float32)
 
     def scores(self, layer: int, hidden: np.ndarray) -> dict[int, np.ndarray]:
+        if not 0 <= layer < self.layers:
+            raise ValueError(f"layer out of range: {layer}")
         x = prepare(hidden, self.norm)
         return {t: x @ self.weight[t] for t in targets(layer, self.lookaheads, self.layers)}
 
@@ -33,4 +35,8 @@ class FutureGatePredictor:
 
     @classmethod
     def from_artifact(cls, meta: dict, tensors: dict):
-        return cls(tensors["gates"].astype(np.float32), meta["lookaheads"], meta["norm"])
+        return cls(
+            tensors["gates"].astype(np.float32),
+            meta.get("lookaheads", (1, 2, 3)),
+            meta.get("norm", True),
+        )

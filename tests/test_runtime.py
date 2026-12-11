@@ -8,7 +8,7 @@ from colibri_runtime.load import load_model
 from colibri_runtime.model import StreamedSparseMoeBlock
 
 from moe_prefetch import runtime
-from moe_prefetch.predictors import FutureGatePredictor
+from moe_prefetch.predictors import FutureGatePredictor, HeuristicPredictor
 
 pytest.importorskip("torch")
 pytest.importorskip("transformers")
@@ -91,6 +91,52 @@ def test_protect_and_parallel_keep_outputs_identical(checkpoint):
         model.close()
     assert tokens == expected_tokens
     np.testing.assert_array_equal(logits, expected_logits)
+    assert "get" not in model.expert_store.__dict__
+    assert "put" not in model.expert_store.cache.__dict__
+    assert "prepare" not in model.expert_store.__dict__
+
+
+def test_stateful_heuristic_keeps_outputs_identical(checkpoint):
+    base_model = fresh(checkpoint)
+    try:
+        expected_tokens, expected_logits = run(base_model)
+    finally:
+        base_model.close()
+    model = fresh(checkpoint)
+    try:
+        predictor = HeuristicPredictor((1,), layers=2, experts=4)
+        prefetcher = runtime.enable_predictive_prefetch(model, predictor, k=2)
+        tokens, logits = run(model)
+        assert prefetcher.calls > 0
+        assert predictor.freq.sum() > 0
+    finally:
+        runtime.disable_predictive_prefetch(model)
+        model.close()
+    assert tokens == expected_tokens
+    np.testing.assert_array_equal(logits, expected_logits)
+    assert "record_route" not in model.expert_store.__dict__
+
+
+def test_second_model_rejected_while_active(checkpoint):
+    first = fresh(checkpoint)
+    second = fresh(checkpoint)
+    try:
+        runtime.enable_predictive_prefetch(
+            first, FutureGatePredictor(gates_of(first), lookaheads=(1,)), k=2
+        )
+        with pytest.raises(RuntimeError, match="another model"):
+            runtime.enable_predictive_prefetch(
+                second, FutureGatePredictor(gates_of(second), lookaheads=(1,)), k=2
+            )
+        runtime.disable_predictive_prefetch(first)
+        runtime.enable_predictive_prefetch(
+            second, FutureGatePredictor(gates_of(second), lookaheads=(1,)), k=2
+        )
+    finally:
+        runtime.disable_predictive_prefetch(first)
+        runtime.disable_predictive_prefetch(second)
+        first.close()
+        second.close()
 
 
 def test_double_enable_rejected(checkpoint):
@@ -103,6 +149,16 @@ def test_double_enable_rejected(checkpoint):
     finally:
         runtime.disable_predictive_prefetch(model)
         model.close()
+
+
+def test_enable_validates_args_without_model():
+    stub = FutureGatePredictor(np.zeros((2, 4, 3), np.float32), lookaheads=(1,))
+    with pytest.raises(ValueError, match="k must be"):
+        runtime.enable_predictive_prefetch(object(), stub, k=-1)
+    with pytest.raises(ValueError, match="lookahead"):
+        runtime.enable_predictive_prefetch(object(), stub, lookaheads=(0,))
+    with pytest.raises(ValueError, match="lookahead"):
+        runtime.enable_predictive_prefetch(object(), stub, lookaheads=(1, 1))
 
 
 def test_top_experts_votes_across_tokens():
