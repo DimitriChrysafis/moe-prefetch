@@ -110,16 +110,18 @@ def parser() -> argparse.ArgumentParser:
 
 def counters(model) -> dict[str, Any]:
     expert = model.expert_store.snapshot()
+    cache = expert.get("cache") or {}
+    numeric = lambda v: isinstance(v, int | float) and not isinstance(v, bool)  # noqa: E731
     return {
-        "expert": {k: v for k, v in expert.items() if isinstance(v, int | float)},
-        "cache": {k: expert["cache"].get(k, 0) for k in ("hits", "misses", "evictions")},
-        "disk": dict(model.expert_store.index.snapshot()),
+        "expert": {k: v for k, v in expert.items() if numeric(v)},
+        "cache": {k: cache.get(k, 0) for k in ("hits", "misses", "evictions")},
+        "disk": {k: v for k, v in model.expert_store.index.snapshot().items() if numeric(v)},
     }
 
 
 def delta(after: dict[str, Any], before: dict[str, Any]) -> dict[str, Any]:
     return {
-        group: {k: v - before[group].get(k, 0) for k, v in values.items()}
+        group: {k: v - before.get(group, {}).get(k, 0) for k, v in values.items()}
         for group, values in after.items()
     }
 

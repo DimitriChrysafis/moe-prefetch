@@ -40,6 +40,30 @@ def test_validate_opts():
     assert bench.validate_opts([("lookaheads", "12")]) is not None
 
 
+def test_bench_counters_tolerate_missing_groups():
+    class Index:
+        def snapshot(self):
+            return {"bytes_read": 5, "label": "x"}
+
+    class Store:
+        index = Index()
+
+        def snapshot(self):
+            return {"loads": 3, "flag": True}
+
+    class Model:
+        expert_store = Store()
+
+    got = bench.counters(Model())
+    assert got == {
+        "expert": {"loads": 3},
+        "cache": {"hits": 0, "misses": 0, "evictions": 0},
+        "disk": {"bytes_read": 5},
+    }
+    assert bench.delta(got, {}) == got
+    assert bench.delta(got, got)["expert"] == {"loads": 0}
+
+
 def test_compare_detects_divergence():
     results = [
         {"prompt_id": "p", "mode": "baseline", "runs": [{"generated_ids": [1, 2, 3]}]},
