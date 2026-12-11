@@ -69,6 +69,24 @@ def test_recall_rejects_bad_truth():
         recall_at_k(np.zeros((2, 2, 3)), [[0], [1]], 1)
 
 
+def test_tally_matches_recall_at_k():
+    from moe_prefetch.predictors.evaluate import Tally
+
+    rng = np.random.default_rng(7)
+    scores = rng.standard_normal((9, EXPERTS))
+    truth = rng.integers(0, EXPERTS, size=(9, TOP_K))
+    truth[0, 1] = truth[0, 0]
+    phase = np.array([0] * 4 + [1] * 5)
+    ks = (1, 4, 99)
+    tally = Tally((1,), ks, layers=3)
+    tally.add(1, 2, scores, truth, phase)
+    for i, k in enumerate(ks):
+        r = recall_at_k(scores, truth, k)
+        np.testing.assert_allclose(tally.sums[("prefill", 1)][i, 2], r[phase == 0].sum())
+        np.testing.assert_allclose(tally.sums[("decode", 1)][i, 2], r[phase == 1].sum())
+    assert tally.counts[("prefill", 1)][2] == 4
+
+
 def test_open_run_rejects_bad_phase_and_routes(traces, tmp_path):
     import shutil
 
