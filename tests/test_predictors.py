@@ -159,6 +159,33 @@ def test_linear_identity_is_future_gate(gates):
         np.testing.assert_allclose(s, fg.scores(1, x)[t], rtol=1e-5, atol=1e-5)
 
 
+def test_heuristic_rejects_bad_routes():
+    h = HeuristicPredictor((1,), layers=3, experts=8)
+    with pytest.raises(ValueError, match="route out of range"):
+        h.update(0, np.array([-1]))
+    with pytest.raises(ValueError, match="route out of range"):
+        h.update(0, np.array([8]))
+    with pytest.raises(ValueError, match="layer out of range"):
+        h.next_token(-1, np.array([0]))
+    with pytest.raises(ValueError, match="layer out of range"):
+        h.next_token(3, np.array([0]))
+    with pytest.raises(ValueError, match="route out of range"):
+        h.next_token(0, np.array([-1]))
+    with pytest.raises(ValueError, match="route out of range"):
+        h.next_token(0, np.array([99]))
+
+
+def test_heuristic_scores_snapshot_is_detached():
+    h = HeuristicPredictor((1,), layers=3, experts=8)
+    h.update(1, np.array([2, 2, 3]))
+    snap = h.scores(0, np.zeros((2, 4)))[1]
+    assert snap.flags.writeable
+    h.update(1, np.array([2]))
+    assert snap[0, 2] == 2
+    snap[0, 2] = 99
+    assert h.freq[1, 2] == 3
+
+
 def test_heuristic_tracks_frequency():
     h = HeuristicPredictor((1,), 3, 8)
     h.update(1, np.array([3, 5]))

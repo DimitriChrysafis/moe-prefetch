@@ -22,6 +22,8 @@ class HeuristicPredictor:
         if not 0 <= layer < self.layers:
             raise ValueError(f"layer out of range: {layer}")
         routes = np.asarray(routes).reshape(-1)
+        if routes.size and (routes.min() < 0 or routes.max() >= self.experts):
+            raise ValueError(f"route out of range for {self.experts} experts")
         selected = np.unique(routes)
         previous = self.previous[layer]
         if previous is not None:
@@ -34,12 +36,17 @@ class HeuristicPredictor:
             raise ValueError(f"layer out of range: {layer}")
         n = 1 if np.ndim(hidden) == 1 else len(hidden)
         return {
-            t: np.broadcast_to(self.freq[t], (n, self.experts))
+            t: np.broadcast_to(self.freq[t], (n, self.experts)).copy()
             for t in targets(layer, self.lookaheads, self.layers)
         }
 
     def next_token(self, layer: int, selected: np.ndarray) -> np.ndarray:
-        candidates = self.transitions[layer][np.asarray(selected)].sum(0)
+        if not 0 <= layer < self.layers:
+            raise ValueError(f"layer out of range: {layer}")
+        selected = np.asarray(selected).reshape(-1)
+        if selected.size and (selected.min() < 0 or selected.max() >= self.experts):
+            raise ValueError(f"route out of range for {self.experts} experts")
+        candidates = self.transitions[layer][selected].sum(0)
         if not candidates.any():
             candidates = self.freq[layer].copy()
         if layer + 1 < self.layers:
