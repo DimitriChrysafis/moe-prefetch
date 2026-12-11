@@ -31,7 +31,7 @@ class Capture:
         self.blocks = {id(layer.mlp) for layer in model.layers}
         self.phase = PREFILL
         self.absmax = 0.0
-        self._pending: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._pending: dict[int, tuple[Any, Any, Any, Any]] = {}
         self._chunks: list[tuple[np.ndarray, ...]] = []
 
     @property
@@ -48,14 +48,7 @@ class Capture:
         weights = mx.softmax(mx.take_along_axis(top, order, -1), -1, precise=True)
         absmax = mx.abs(x).max()
         hidden = mx.clip(x, -F16_MAX, F16_MAX).astype(mx.float16)
-        mx.eval(idx, weights, hidden, absmax)
-        n = idx.size // k
-        self.absmax = max(self.absmax, float(absmax.item()))
-        self._pending[block.layer_idx] = (
-            np.array(idx, copy=True).reshape(n, k).astype(np.int16),
-            np.array(weights, copy=True).reshape(n, k).astype(np.float16),
-            np.array(hidden, copy=True).reshape(n, x.shape[-1]),
-        )
+        self._pending[block.layer_idx] = (idx, weights, hidden, absmax)
         if block.layer_idx == self.layers - 1:
             self._flush()
 
@@ -65,7 +58,20 @@ class Capture:
             raise RuntimeError(f"forward pass skipped layers {missing}")
         parts = [self._pending[layer] for layer in range(self.layers)]
         self._pending.clear()
-        routes, weights, hidden = (np.stack([p[i] for p in parts], 1) for i in range(3))
+        mx.eval(*[value for part in parts for value in part])
+        k = self.top_k
+        dim = self.hidden_dim
+        for part in parts:
+            self.absmax = max(self.absmax, float(part[3].item()))
+        converted = [
+            (
+                np.array(part[0], copy=True).reshape(-1, k).astype(np.int16),
+                np.array(part[1], copy=True).reshape(-1, k).astype(np.float16),
+                np.array(part[2], copy=True).reshape(-1, dim),
+            )
+            for part in parts
+        ]
+        routes, weights, hidden = (np.stack([p[i] for p in converted], 1) for i in range(3))
         phase = np.full(routes.shape[0], self.phase, dtype=np.uint8)
         self._chunks.append((routes, weights, hidden, phase))
 
