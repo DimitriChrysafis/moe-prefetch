@@ -226,6 +226,16 @@ def test_ranks_oracle_predicts_future(traces):
                     assert actual <= picks
 
 
+def test_sim_cache_heap_stays_bounded(clock):
+    sim = SimCache(max_bytes=100, policy="lru", partitions=2)
+    for key in [(0, 0), (0, 1), (1, 0), (1, 1)]:
+        sim.put(key, 1, 10)
+    for i in range(5000):
+        sim.get((i % 2, i % 2))
+    total = sum(len(heap) for heap in sim._heaps.values())
+    assert total <= 512
+
+
 def test_store_cap_matches_engine_formula():
     for policy in ("predictor", "heuristic", "oracle"):
         config = SimConfig(policy=policy, cache_gib=8.0, prefetch_count=2)

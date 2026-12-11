@@ -180,32 +180,51 @@ class SimCache(ExpertCache):
         super().__init__(*args, **kwargs)
         self._heaps: defaultdict[tuple, list] = defaultdict(list)
 
+    def _rank(self, entry):
+        if self.policy == "lru":
+            return (entry.touched,)
+        if self.policy == "lfu":
+            return (entry.frequency, entry.touched)
+        return (
+            (entry.frequency + (4 if entry.hot else 0)) / max(entry.nbytes, 1),
+            entry.touched,
+        )
+
     def _push(self, key) -> None:
         entry = self._items.get(key)
         if entry is None or entry.pinned:
             return
-        if self.policy == "lru":
-            rank = (entry.touched,)
-        elif self.policy == "lfu":
-            rank = (entry.frequency, entry.touched)
-        else:
-            rank = (
-                (entry.frequency + (4 if entry.hot else 0)) / max(entry.nbytes, 1),
-                entry.touched,
-            )
-        heap = self._heaps[(self._partition(key), entry.hot)]
-        heapq.heappush(heap, (rank, entry.touched, entry.frequency, key))
+        bucket = (self._partition(key), entry.hot)
+        heap = self._heaps[bucket]
+        heapq.heappush(
+            heap, (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
+        )
+        if len(heap) > 4 * len(self._items) + 64:
+            self._compact(bucket)
+
+    def _compact(self, bucket) -> None:
+        partition, hot = bucket
+        heap = [
+            (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
+            for key, entry in self._items.items()
+            if not entry.pinned
+            and entry.hot == hot
+            and self._partition(key) == partition
+        ]
+        heapq.heapify(heap)
+        self._heaps[bucket] = heap
 
     def _top(self, bucket):
         heap = self._heaps.get(bucket)
         while heap:
-            _, touched, frequency, key = heap[0]
+            _, touched, frequency, nbytes, key = heap[0]
             entry = self._items.get(key)
             if (
                 entry is not None
                 and not entry.pinned
                 and entry.touched == touched
                 and entry.frequency == frequency
+                and entry.nbytes == nbytes
                 and entry.hot == bucket[1]
             ):
                 return heap[0]
@@ -231,7 +250,7 @@ class SimCache(ExpertCache):
         for group in groups:
             cold, hot = self._best(group, False), self._best(group, True)
             if cold is not None or hot is not None:
-                return (cold or hot)[3]
+                return (cold or hot)[4]
         return None
 
     def _update_pinned(self) -> None:
