@@ -340,3 +340,4 @@ def test_top_experts_votes_across_tokens():
     assert runtime.top_experts(scores, 1) == [1]
     assert runtime.top_experts(scores[:1], 2) == [1, 2]
     assert runtime.top_experts(np.array([1.0, 3.0, 2.0]), 5) == [1, 2, 0]
+    assert runtime.top_experts(np.array([0.0, 10.0, 0.0, 0.0]), 4, min_prob=0.5) == [1]

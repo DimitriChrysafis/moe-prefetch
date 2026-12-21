@@ -3,7 +3,6 @@ from __future__ import annotations
 import heapq
 import json
 import math
-import operator
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -12,6 +11,8 @@ from typing import Protocol
 import numpy as np
 from colibri_runtime import expert_cache as engine_cache
 from colibri_runtime.expert_cache import ExpertCache, _Entry
+
+from .predictors.base import strict_int, validate_lookaheads
 
 GIB = 1 << 30
 EXPERT_BYTES = 2_764_800
@@ -115,26 +116,11 @@ def rank_experts(scores: np.ndarray, k: int) -> np.ndarray:
     return top[np.argsort(-row[top], kind="stable")]
 
 
-def _strict_int(value, name: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be an integer")
-    try:
-        return operator.index(value)
-    except TypeError:
-        raise ValueError(f"{name} must be an integer") from None
-
-
 class Ranks:
     def __init__(self, kmax: int, steps: int, layers: int) -> None:
-        kmax = _strict_int(kmax, "kmax")
-        steps = _strict_int(steps, "steps")
-        layers = _strict_int(layers, "layers")
-        if kmax < 1:
-            raise ValueError("kmax must be positive")
-        if steps < 0:
-            raise ValueError("steps must be nonnegative")
-        if layers < 1:
-            raise ValueError("layers must be positive")
+        kmax = strict_int(kmax, "kmax", 1)
+        steps = strict_int(steps, "steps", 0)
+        layers = strict_int(layers, "layers", 1)
         self.kmax = kmax
         self.table: list[list[dict[int, np.ndarray]]] = [
             [{} for _ in range(layers)] for _ in range(steps)
@@ -200,161 +186,170 @@ class Ranks:
 
 
 class SimCache(ExpertCache):
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._heaps: defaultdict[tuple, list] = defaultdict(list)
+    if hasattr(ExpertCache, "_push_heaps"):
+        @property
+        def _heaps(self) -> dict[str, list]:
+            out = {"global_cold": self._global_heaps[0], "global_hot": self._global_heaps[1]}
+            for part, (cold, hot) in self._part_heaps.items():
+                out[f"p{part}_cold"] = cold
+                out[f"p{part}_hot"] = hot
+            return out
+    else:
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self._heaps: defaultdict[tuple, list] = defaultdict(list)
 
-    def _rank(self, entry):
-        if self.policy == "lru":
-            return (entry.touched,)
-        if self.policy == "lfu":
-            return (entry.frequency, entry.touched)
-        return (
-            (entry.frequency + (4 if entry.hot else 0)) / max(entry.nbytes, 1),
-            entry.touched,
-        )
+        def _rank(self, entry):
+            if self.policy == "lru":
+                return (entry.touched,)
+            if self.policy == "lfu":
+                return (entry.frequency, entry.touched)
+            return (
+                (entry.frequency + (4 if entry.hot else 0)) / max(entry.nbytes, 1),
+                entry.touched,
+            )
 
-    def _push(self, key) -> None:
-        entry = self._items.get(key)
-        if entry is None or entry.pinned:
-            return
-        bucket = (self._partition(key), entry.hot)
-        heap = self._heaps[bucket]
-        heapq.heappush(
-            heap, (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
-        )
-        if len(heap) > 4 * len(self._items) + 64:
-            self._compact(bucket)
-
-    def _compact(self, bucket) -> None:
-        partition, hot = bucket
-        heap = [
-            (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
-            for key, entry in self._items.items()
-            if not entry.pinned
-            and entry.hot == hot
-            and self._partition(key) == partition
-        ]
-        heapq.heapify(heap)
-        self._heaps[bucket] = heap
-
-    def _top(self, bucket):
-        heap = self._heaps.get(bucket)
-        while heap:
-            _, touched, frequency, nbytes, key = heap[0]
+        def _push(self, key) -> None:
             entry = self._items.get(key)
-            if (
-                entry is not None
-                and not entry.pinned
-                and entry.touched == touched
-                and entry.frequency == frequency
-                and entry.nbytes == nbytes
-                and entry.hot == bucket[1]
-            ):
-                return heap[0]
-            heapq.heappop(heap)
-        return None
+            if entry is None or entry.pinned:
+                return
+            bucket = (self._partition(key), entry.hot)
+            heap = self._heaps[bucket]
+            heapq.heappush(
+                heap, (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
+            )
+            if len(heap) > 4 * len(self._items) + 64:
+                self._compact(bucket)
 
-    def _best(self, partitions, hot: bool):
-        best = None
-        for partition in partitions:
-            top = self._top((partition, hot))
-            if top is not None and (best is None or top[0] < best[0]):
-                best = top
-        return best
+        def _compact(self, bucket) -> None:
+            partition, hot = bucket
+            heap = [
+                (self._rank(entry), entry.touched, entry.frequency, entry.nbytes, key)
+                for key, entry in self._items.items()
+                if not entry.pinned
+                and entry.hot == hot
+                and self._partition(key) == partition
+            ]
+            heapq.heapify(heap)
+            self._heaps[bucket] = heap
 
-    def _victim(self):
-        partitions = {bucket[0] for bucket in self._heaps}
-        groups = [partitions]
-        if self.partitions is not None and self.max_bytes is not None:
-            fair = self.max_bytes / self.partitions
-            usage = self._partition_usage
-            over = {p for p in partitions if usage.get(p, 0) > fair}
-            groups = [over, partitions - over]
-        for group in groups:
-            cold, hot = self._best(group, False), self._best(group, True)
-            if cold is not None or hot is not None:
-                return (cold or hot)[4]
-        return None
+        def _top(self, bucket):
+            heap = self._heaps.get(bucket)
+            while heap:
+                _, touched, frequency, nbytes, key = heap[0]
+                entry = self._items.get(key)
+                if (
+                    entry is not None
+                    and not entry.pinned
+                    and entry.touched == touched
+                    and entry.frequency == frequency
+                    and entry.nbytes == nbytes
+                    and entry.hot == bucket[1]
+                ):
+                    return heap[0]
+                heapq.heappop(heap)
+            return None
 
-    def _update_pinned(self) -> None:
-        # stats.pinned is maintained incrementally in put/pin/unpin instead.
-        pass
+        def _best(self, partitions, hot: bool):
+            best = None
+            for partition in partitions:
+                top = self._top((partition, hot))
+                if top is not None and (best is None or top[0] < best[0]):
+                    best = top
+            return best
 
-    def pin(self, key) -> bool:
-        entry = self._items.get(key)
-        if entry is None:
-            return False
-        if not entry.pinned:
-            entry.pinned = True
-            self.stats.pinned += 1
-        return True
+        def _victim(self):
+            partitions = {bucket[0] for bucket in self._heaps}
+            groups = [partitions]
+            if self.partitions is not None and self.max_bytes is not None:
+                fair = self.max_bytes / self.partitions
+                usage = self._partition_usage
+                over = {p for p in partitions if usage.get(p, 0) > fair}
+                groups = [over, partitions - over]
+            for group in groups:
+                cold, hot = self._best(group, False), self._best(group, True)
+                if cold is not None or hot is not None:
+                    return (cold or hot)[4]
+            return None
 
-    def get(self, key, count_miss: bool = True):
-        value = super().get(key, count_miss)
-        if value is not None:
-            self._push(key)
-        return value
+        def _update_pinned(self) -> None:
+            # stats.pinned is maintained incrementally in put/pin/unpin instead.
+            pass
 
-    def put(self, key, value, nbytes=None, pin: bool = False, hot: bool = False) -> bool:
-        size = int(nbytes if nbytes is not None else getattr(value, "nbytes", 1))
-        if size < 0:
-            raise ValueError("nbytes must be nonnegative")
-        if self.max_bytes is not None and size > self.max_bytes:
-            self.stats.rejected += 1
-            return False
-        old = self._items.pop(key, None)
-        if old is not None:
-            self._remove_bytes(key, old.nbytes)
-            pin = pin or old.pinned
-            hot = hot or old.hot
-        evicted = []
-        while (self.max_items is not None and len(self._items) + 1 > self.max_items) or (
-            self.max_bytes is not None and self.stats.bytes + size > self.max_bytes
-        ):
-            victim = self._victim()
-            if victim is None:
-                for k, entry in reversed(evicted):
-                    self._items[k] = entry
-                    self.stats.bytes += entry.nbytes
-                    self._adjust_partition(k, entry.nbytes)
-                    self._push(k)
-                if old is not None:
-                    self._items[key] = old
-                    self.stats.bytes += old.nbytes
-                    self._adjust_partition(key, old.nbytes)
-                    self._push(key)
+        def pin(self, key) -> bool:
+            entry = self._items.get(key)
+            if entry is None:
+                return False
+            if not entry.pinned:
+                entry.pinned = True
+                self.stats.pinned += 1
+            return True
+
+        def get(self, key, count_miss: bool = True):
+            value = super().get(key, count_miss)
+            if value is not None:
+                self._push(key)
+            return value
+
+        def put(self, key, value, nbytes=None, pin: bool = False, hot: bool = False) -> bool:
+            size = int(nbytes if nbytes is not None else getattr(value, "nbytes", 1))
+            if size < 0:
+                raise ValueError("nbytes must be nonnegative")
+            if self.max_bytes is not None and size > self.max_bytes:
                 self.stats.rejected += 1
                 return False
-            entry = self._items.pop(victim)
-            heapq.heappop(self._heaps[(self._partition(victim), entry.hot)])
-            self._remove_bytes(victim, entry.nbytes)
-            evicted.append((victim, entry))
-        self._items[key] = _Entry(value, size, pin, hot, 1, engine_cache.monotonic())
-        self.stats.bytes += size
-        self.stats.pinned += int(pin) - int(old.pinned if old is not None else False)
-        self._adjust_partition(key, size)
-        self.stats.evictions += len(evicted)
-        self.stats.peak_bytes = max(self.stats.peak_bytes, self.stats.bytes)
-        self._push(key)
-        return True
-
-    def unpin(self, key) -> bool:
-        entry = self._items.get(key)
-        if entry is None:
-            return False
-        if entry.pinned:
-            entry.pinned = False
-            self.stats.pinned -= 1
-        self._push(key)
-        self._evict_if_needed()
-        return True
-
-    def mark_hot(self, key, hot: bool = True) -> bool:
-        out = super().mark_hot(key, hot)
-        if out:
+            old = self._items.pop(key, None)
+            if old is not None:
+                self._remove_bytes(key, old.nbytes)
+                pin = pin or old.pinned
+                hot = hot or old.hot
+            evicted = []
+            while (self.max_items is not None and len(self._items) + 1 > self.max_items) or (
+                self.max_bytes is not None and self.stats.bytes + size > self.max_bytes
+            ):
+                victim = self._victim()
+                if victim is None:
+                    for k, entry in reversed(evicted):
+                        self._items[k] = entry
+                        self.stats.bytes += entry.nbytes
+                        self._adjust_partition(k, entry.nbytes)
+                        self._push(k)
+                    if old is not None:
+                        self._items[key] = old
+                        self.stats.bytes += old.nbytes
+                        self._adjust_partition(key, old.nbytes)
+                        self._push(key)
+                    self.stats.rejected += 1
+                    return False
+                entry = self._items.pop(victim)
+                heapq.heappop(self._heaps[(self._partition(victim), entry.hot)])
+                self._remove_bytes(victim, entry.nbytes)
+                evicted.append((victim, entry))
+            self._items[key] = _Entry(value, size, pin, hot, 1, engine_cache.monotonic())
+            self.stats.bytes += size
+            self.stats.pinned += int(pin) - int(old.pinned if old is not None else False)
+            self._adjust_partition(key, size)
+            self.stats.evictions += len(evicted)
+            self.stats.peak_bytes = max(self.stats.peak_bytes, self.stats.bytes)
             self._push(key)
-        return out
+            return True
+
+        def unpin(self, key) -> bool:
+            entry = self._items.get(key)
+            if entry is None:
+                return False
+            if entry.pinned:
+                entry.pinned = False
+                self.stats.pinned -= 1
+            self._push(key)
+            self._evict_if_needed()
+            return True
+
+        def mark_hot(self, key, hot: bool = True) -> bool:
+            out = super().mark_hot(key, hot)
+            if out:
+                self._push(key)
+            return out
 
 
 @dataclass(frozen=True)
@@ -368,10 +363,7 @@ class Timing:
     predictor_seconds: float = 0.0
 
     def __post_init__(self) -> None:
-        workers = _strict_int(self.workers, "workers")
-        if workers < 1:
-            raise ValueError("workers must be positive")
-        object.__setattr__(self, "workers", workers)
+        object.__setattr__(self, "workers", strict_int(self.workers, "workers", 1))
         for name in ("layer_compute", "token_compute", "task_latency", "predictor_seconds"):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
@@ -403,12 +395,9 @@ class SimConfig:
             raise ValueError(f"unknown protect mode {self.protect!r}")
         if self.cache_policy not in {"lru", "lfu", "adaptive"}:
             raise ValueError(f"unknown cache policy {self.cache_policy!r}")
-        from .predictors.base import validate_lookaheads
-
         object.__setattr__(self, "lookaheads", validate_lookaheads(self.lookaheads))
         for name in ("k", "prefetch_count", "chunk"):
-            value = _strict_int(getattr(self, name), name)
-            object.__setattr__(self, name, value)
+            object.__setattr__(self, name, strict_int(getattr(self, name), name))
         if self.k < 0:
             raise ValueError("k must be nonnegative")
         if self.prefetch_count < 0:
@@ -418,10 +407,9 @@ class SimConfig:
         if not math.isfinite(self.cache_gib) or self.cache_gib <= 0:
             raise ValueError("cache_gib must be finite and positive")
         if self.max_speculative is not None:
-            value = _strict_int(self.max_speculative, "max_speculative")
-            if value < 0:
-                raise ValueError("max_speculative must be nonnegative")
-            object.__setattr__(self, "max_speculative", value)
+            object.__setattr__(
+                self, "max_speculative", strict_int(self.max_speculative, "max_speculative", 0)
+            )
 
     @property
     def uses_ranks(self) -> bool:
@@ -486,14 +474,7 @@ class SimStore:
     io: IOQueue = field(init=False)
 
     def __post_init__(self) -> None:
-        if isinstance(self.expert_bytes, bool):
-            raise ValueError("expert_bytes must be a positive integer")
-        try:
-            expert_bytes = operator.index(self.expert_bytes)
-        except TypeError:
-            raise ValueError("expert_bytes must be a positive integer") from None
-        if expert_bytes < 1:
-            raise ValueError("expert_bytes must be a positive integer")
+        expert_bytes = strict_int(self.expert_bytes, "expert_bytes", 1)
         object.__setattr__(self, "expert_bytes", expert_bytes)
         budget = int(self.config.cache_gib * GIB)
         if budget < self.expert_bytes:

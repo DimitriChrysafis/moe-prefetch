@@ -68,15 +68,12 @@ def validate_opts(opt: list[tuple[str, Any]]) -> str | None:
             except (TypeError, ValueError) as error:
                 return f"invalid lookaheads: {error}"
         if key in ("k", "chunk"):
-            import operator
+            from moe_prefetch.predictors.base import strict_int
 
             floor = 0 if key == "k" else 1
-            if isinstance(value, bool):
-                return f"invalid {key}: expected int >= {floor}"
             try:
-                if operator.index(value) < floor:
-                    return f"invalid {key}: expected int >= {floor}"
-            except TypeError:
+                strict_int(value, key, floor)
+            except ValueError:
                 return f"invalid {key}: expected int >= {floor}"
     return None
 

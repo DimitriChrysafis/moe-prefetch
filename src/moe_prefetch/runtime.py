@@ -1,23 +1,36 @@
 from __future__ import annotations
 
 import contextlib
-import operator
 from typing import Any
 
 import mlx.core as mx
 import numpy as np
 from colibri_runtime.model import StreamedSparseMoeBlock
 
-from .predictors.base import Predictor, validate_lookaheads
+from .predictors.base import Predictor, strict_int, validate_lookaheads
 
 _ACTIVE: dict[int, _Handle] = {}
 
 
-def top_experts(scores: np.ndarray, k: int) -> list[int]:
+def top_experts(scores: np.ndarray, k: int, min_prob: float = 0.0) -> list[int]:
     rows = np.atleast_2d(np.asarray(scores, dtype=np.float32))
     take = min(max(int(k), 0), rows.shape[1])
     if take == 0:
         return []
+    if rows.shape[0] == 1:
+        row = rows[0]
+        if take >= row.size:
+            picks = np.arange(row.size, dtype=np.int64)
+        else:
+            picks = np.argpartition(-row, take - 1)[:take]
+        order = np.lexsort((picks, -row[picks]))
+        selected = picks[order]
+        if min_prob > 0.0:
+            shifted = row - float(row.max())
+            exp = np.exp(shifted)
+            probs = exp / float(exp.sum())
+            selected = selected[probs[selected] >= min_prob]
+        return selected.tolist()
     picks = np.argpartition(-rows, take - 1, axis=1)[:, :take]
     flat = picks.ravel()
     votes = np.bincount(flat, minlength=rows.shape[1])
@@ -40,23 +53,12 @@ def enable_predictive_prefetch(
     protect: bool = False,
     chunk: int = 1,
     parallel_demand: bool = False,
+    early: bool = True,
+    decode_only: bool = True,
+    min_prob: float = 0.0,
 ) -> _Handle:
-    if isinstance(k, bool):
-        raise ValueError("k must be a nonnegative integer")
-    try:
-        k = operator.index(k)
-    except TypeError:
-        raise ValueError("k must be a nonnegative integer") from None
-    if k < 0:
-        raise ValueError("k must be nonnegative")
-    if isinstance(chunk, bool):
-        raise ValueError("chunk must be a positive integer")
-    try:
-        chunk = operator.index(chunk)
-    except TypeError:
-        raise ValueError("chunk must be a positive integer") from None
-    if chunk < 1:
-        raise ValueError("chunk must be a positive integer")
+    k = strict_int(k, "k", 0)
+    chunk = strict_int(chunk, "chunk", 1)
     if lookaheads is not None:
         lookaheads = validate_lookaheads(lookaheads)
         if not set(lookaheads) <= set(getattr(predictor, "lookaheads", ())):
@@ -68,10 +70,14 @@ def enable_predictive_prefetch(
         raise RuntimeError(
             "predictive prefetch is already enabled for another model; disable it first"
         )
+    if min_prob < 0.0 or min_prob > 1.0:
+        raise ValueError("min_prob must be in [0, 1]")
     handle = _Handle(model, predictor)
     _ACTIVE[id(model)] = handle
     try:
-        handle.install(k, lookaheads, heuristic, protect, chunk, parallel_demand)
+        handle.install(
+            k, lookaheads, heuristic, protect, chunk, parallel_demand, early, decode_only, min_prob
+        )
     except BaseException:
         _ACTIVE.pop(id(model), None)
         handle.disable()
@@ -113,6 +119,9 @@ class _Handle:
         protect: bool,
         chunk: int,
         parallel_demand: bool,
+        early: bool = True,
+        decode_only: bool = True,
+        min_prob: float = 0.0,
     ) -> None:
         store = self.model.expert_store
         predictor = self.predictor
@@ -132,7 +141,6 @@ class _Handle:
                 f"predictor experts {predictor_experts} != model experts {store_experts}"
             )
         want = tuple(lookaheads) if lookaheads else tuple(predictor.lookaheads)
-        chunk = max(1, int(chunk))
         stateful = getattr(predictor, "stateful", False)
         state: dict[str, Any] = {"phase": None}
         self._state = state
@@ -178,11 +186,8 @@ class _Handle:
             state["routes"] = np.asarray(list(experts), dtype=np.int64).reshape(-1)
             original_route(layer, experts)
 
-        def prefetch_predictions(layer: int, selected) -> None:
-            if heuristic:
-                original_predictions(layer, selected)
-            x = state.pop("x", None)
-            if x is None:
+        def submit_for_layer(layer: int, x: mx.array) -> None:
+            if decode_only and x.shape[1] > 1:
                 return
             self.calls += 1
             try:
@@ -202,7 +207,7 @@ class _Handle:
                     arr = np.asarray(score)
                     if arr.size and np.all(arr == arr.flat[0]):
                         continue
-                    picks = top_experts(arr, k)
+                    picks = top_experts(arr, k, min_prob=min_prob)
                     for start in range(0, len(picks), chunk):
                         experts = [
                             expert
@@ -218,6 +223,21 @@ class _Handle:
                 except Exception:
                     continue
 
+        def on_block_enter(layer: int, x: mx.array) -> None:
+            if not early or stateful:
+                return
+            stored = state.pop("x", None)
+            if stored is not None:
+                submit_for_layer(layer, stored)
+
+        def prefetch_predictions(layer: int, selected) -> None:
+            if heuristic:
+                original_predictions(layer, selected)
+            x = state.pop("x", None)
+            if x is None:
+                return
+            submit_for_layer(layer, x)
+
         def put(key, value, nbytes=None, pin: bool = False, hot: bool = False) -> bool:
             return original_put(key, value, nbytes, pin or key in self.pinned, hot)
 
@@ -230,13 +250,21 @@ class _Handle:
             store._ensure_open()
             layer = store._validate_key(layer, 0)[0]
             store._harvest_prefetches()
-            experts = list(dict.fromkeys(store._validate_key(layer, e)[1] for e in experts))
-            for expert in experts:
+            unique = list(dict.fromkeys(store._validate_key(layer, e)[1] for e in experts))
+            if decode_only and len(unique) > 16:
+                workers = getattr(store.index.executor, "_max_workers", 1)
+                step = max(1, min(32, (len(unique) + workers - 1) // workers))
+                for start in range(0, len(unique), step):
+                    store.request_many(layer, unique[start : start + step])
+                return
+            for expert in unique:
                 store.request_many(layer, [expert])
 
         self._patch(StreamedSparseMoeBlock, "__call__", call)
         if stateful:
             self._patch(store, "record_route", record_route)
+        if early and not stateful and hasattr(store, "on_block_enter"):
+            self._patch(store, "on_block_enter", on_block_enter)
         self._patch(store, "prefetch_predictions", prefetch_predictions)
         if protect:
             self._patch(store.cache, "put", put)

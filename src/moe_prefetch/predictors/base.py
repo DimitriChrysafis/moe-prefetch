@@ -19,6 +19,18 @@ def targets(layer: int, lookaheads: tuple[int, ...], layers: int) -> list[int]:
     return [layer + d for d in lookaheads if 0 <= layer + d < layers]
 
 
+def strict_int(value, name: str, minimum: int | None = None) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        out = operator.index(value)
+    except TypeError:
+        raise ValueError(f"{name} must be an integer") from None
+    if minimum is not None and out < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return out
+
+
 def validate_lookaheads(lookaheads) -> tuple[int, ...]:
     if isinstance(lookaheads, (str, bytes)):
         raise ValueError("lookaheads must be a sequence of integers")

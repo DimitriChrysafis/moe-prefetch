@@ -13,11 +13,6 @@ CACHE_PATH = ROOT / "artifacts" / "gates.safetensors"
 GATE_NAME = "language_model.model.layers.{}.mlp.gate"
 
 
-def _num_layers(model_path: Path) -> int:
-    config = json.loads((model_path / "config.json").read_text())
-    return int(config.get("text_config", config)["num_hidden_layers"])
-
-
 def _read(model_path: Path, weight_map: dict, name: str):
     path = model_path / weight_map[name]
     try:
@@ -55,7 +50,7 @@ def read_gates(model_path: Path = MODEL_PATH) -> np.ndarray:
     want_experts = text_config.get("num_experts")
     want_hidden = text_config.get("hidden_size")
     gates = []
-    for layer in range(_num_layers(model_path)):
+    for layer in range(int(text_config["num_hidden_layers"])):
         base = GATE_NAME.format(layer)
         if f"{base}.weight" not in weight_map:
             raise KeyError(f"gate weight missing for layer {layer}")

@@ -266,8 +266,6 @@ def replace_trace(path: str | Path, meta: dict[str, Any], arrays: dict[str, np.n
     if not path.exists():
         staging.rename(path)
         return path
-    if backup.exists():
-        shutil.rmtree(backup)
     path.rename(backup)
     try:
         staging.rename(path)
